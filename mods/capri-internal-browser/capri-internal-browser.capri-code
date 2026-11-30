@@ -4501,9 +4501,9 @@ public class CapriInternalBrowser : ICapriMod
 	};
 
 	// Browser addons, pinned to one commit. Every file must match its SHA-256 here, or it isn't used.
-	const string AddonsCommit = "a3222da4fd695c8ee524210947b8613b63159804";
+	const string AddonsCommit = "2925913ee4bf8cd6fba56e8575708e5068bdbef7";
 	const string Addons = "https://raw.githubusercontent.com/tob7as/Browser-addons/" + AddonsCommit + "/";
-	const string AddonHashes = "data/adblock.txt=f38d348c8396b5680bf97d38678abd9e2d200a8438deb5edf3c7e2c86fc96346;data/commands.txt=e1d3e5bcbed9ef9ca4bef7f0fff6b63f4399f3eeb0e91692a19f240f79c8db4b;data/lists.txt=d89271415f0d86da6b34d5a4a0d1b378b27d0a8861d2b4907a7ca7af9db63ae7;games.txt=c83eb6a2291b6127c2f321e33da2b0e31fe7f926d0dff1de1043749f681a29a2;games/anime.html=454cdb79b13b338449f0a9bc21bb630d2757273565721798ecfd2422828d31ce;games/celebs.html=ea4604ec23d2970969637b0e0bcc583c365329418149f980b7be74f3c5e8b2bf;games/daily.html=8fe939bee76b10c73f6f1ee687302bf69332aa2043e4c1a8f98aab304c3d1ec2;games/freegames.html=dd34dc788b27df8e0b68d42573e12d8a623b20d53f648be28b1a9a15bb33641d;games/guess.txt=1bca3689c63ed41b0dca427081b6358889cd576e7174240e9da781ba681054a0;games/memory.html=45d48eb7f452a205f86c1d32458036cd7995e931cf62d9b8163ee7750f5436bb;games/roulette.txt=8fe6d057f1fc387ae0e6992f33b9766baaa903fb5cb278069daae254fc487eee;games/snake.html=fad9cdf85ba270ae6f4f7814d827cec028abdba3c615e384a25a013b7805e23a;games/typing.html=f89ec2cfbbfcbca6a7e913a1e8b30b5075745d043c620c5e273c85a11d6eab49;games/wiki.txt=a237f5f75227a6d1a5a70e70ca732fa7a032f06a18184207c8b9483aa6406cdf;help.txt=0d06f49cf5d9a36bec127e1e67a42ed96d60bfa23c2776eb15233baac3435173;help/ar.txt=4914623d662f0b222cb781d653289df6a57392716aa7e0f3e5a180c81df80d66;help/bn.txt=a7cd0067a3652c6a5327880550e3e3c3545c41c1ee939b948d292137e6a4cdb6;help/de.txt=a32c62ee9133c377f13dae70e3eae4a8dce03071c05db834494d67a4132bc0a3;help/es.txt=77cdb74690f8ba05723a83001d5628a635bc1ce4771e67aabd0662b134a59e16;help/fil.txt=1cfd0c226cb0dc31a8cb284ede440148879533cf1766897dd3b5fbfbfb411185;help/fr.txt=fcca0c1e9e51c3e14c1aefbf73d6404378c743c403466d06a49572a8926057e9;help/hi.txt=d91a3b3d409c5ff567393fa882e3bc9e7da6b74712f3a807deda55f76a365d1b;help/id.txt=4fdc0b2f0760369abe3118872acfbafe0487122db3854a013aef2496e788e67a;help/it.txt=49a20f2139ad74a8546ced32151efdd4be1288b0b80942e742f67df0c6b20d29;help/ja.txt=b6a36ae1d3acb9b7eee608d2319167272f961867cba51bf58e8bbe18d796d68e;help/ko.txt=c4a8e6be7b747bb49c7ac4bc23f816bc776198b6eeef70af4c3fe794ee639f71;help/nl.txt=30792ec2e67a5545ab22c06c2bd602d8eefcdbac956c9baabc5fd32ded258374;help/pl.txt=06023f5466c93b841ab156fe4785cb3f20ff343b118bf63e9e0becfede232618;help/pt.txt=fc9c2c07380ac0b2ea1989653fd6bde06c02497f376399fb37fa255af61ff595;help/ru.txt=889ac1260ca4168396efc2a8b195a468fbe033ed94edfbe89789cf66d428fa18;help/sv.txt=241071f376140f19cbcfba0343214d747fb4bab085503a7bc3b0a00dc5155e0a;help/th.txt=574bb8a137d4ce5b2c3bb76f8b4dd7b7cb4fa47f8d1abad35510a8f6c504693c;help/tr.txt=e6f42478904e93321a9c6bdda0cddfac2f83e8bba91556db77a9622ab2df6100;help/uk.txt=575b67faecabc31568a1bec9bacd791c9de226629bd3ca8e1289b3e2cfcca63e;help/vi.txt=c4e07bcff348ad94db67e7d1d4e40b22488f28aa3040c2928eac7da95da90bac;help/zh-hans.txt=3832be4515798185f48c4be76724de6518a4bcdf5d14ed18d46911b4b38d7050;help/zh-hant.txt=3feb901a0fe9eb9088b453c5eda0dacc623a6c053ccbaea62ebe7203b6aa4bc5;languages.txt=e7a6d0a8e6477ca3ec0fac8bbee7715340b1b7c213b4b1fcb1b44156d97eca6b;pages/ambient.txt=a70ff7b1b7dbabe6efcd3c1736e65b6e0fae4e88fddbc3f5e5abb57bb9ca96ac;pages/guess.js=2e02797fd23171146474e69959e01484491c1ceadd1a48f82e0d0b6f145a6d4f;pages/her.html=6d87dc632fa96951cf5ae162b7c83c9a664e0b6ceba7a67bfb1c1da6f12c4cb8;pages/home.css=790768ee0a488d37f4dd87f3ac4e255420eee48ea4e30cffb640096c65e2a66f;pages/pages.css=f30510042634eb27310b1baa40575f0dff6696d24acb24795fabf4c84436681e;pages/race-clock.js=f440b43e32b7c760aefcf8a065f3c59c44da5688d19970e10dfc3b297c04c23d;pages/rain.txt=460eac7f5b7d348de0f2318669ea01fbe5c850550e8642e2089673e9fe5ad19a;pages/room.txt=06ae87b93a10f0b0ca3772eefead6ffb0e9d47e6706eb84c9e01656169285a61;pages/welcome.html=fc1aeeff66e00a518881627daa03ff525cbfcc5061d6a403582b56e8f201612f;settings.css=b1b05b20bc210385de5306bc2b7ff99f441b41fb328d0cd0d498be10b4c94cf8;whats-new.txt=afab02d69dc9b0a3bc3a5636a74e7c714c54ed4a978f1a5bae69840f6ce80bbb";
+	const string AddonHashes = "data/adblock.txt=f38d348c8396b5680bf97d38678abd9e2d200a8438deb5edf3c7e2c86fc96346;data/commands.txt=e1d3e5bcbed9ef9ca4bef7f0fff6b63f4399f3eeb0e91692a19f240f79c8db4b;data/lists.txt=d89271415f0d86da6b34d5a4a0d1b378b27d0a8861d2b4907a7ca7af9db63ae7;games.txt=c83eb6a2291b6127c2f321e33da2b0e31fe7f926d0dff1de1043749f681a29a2;games/anime.html=454cdb79b13b338449f0a9bc21bb630d2757273565721798ecfd2422828d31ce;games/celebs.html=ea4604ec23d2970969637b0e0bcc583c365329418149f980b7be74f3c5e8b2bf;games/daily.html=8fe939bee76b10c73f6f1ee687302bf69332aa2043e4c1a8f98aab304c3d1ec2;games/freegames.html=dd34dc788b27df8e0b68d42573e12d8a623b20d53f648be28b1a9a15bb33641d;games/guess.txt=1bca3689c63ed41b0dca427081b6358889cd576e7174240e9da781ba681054a0;games/memory.html=45d48eb7f452a205f86c1d32458036cd7995e931cf62d9b8163ee7750f5436bb;games/roulette.txt=8fe6d057f1fc387ae0e6992f33b9766baaa903fb5cb278069daae254fc487eee;games/snake.html=fad9cdf85ba270ae6f4f7814d827cec028abdba3c615e384a25a013b7805e23a;games/typing.html=f89ec2cfbbfcbca6a7e913a1e8b30b5075745d043c620c5e273c85a11d6eab49;games/wiki.txt=a237f5f75227a6d1a5a70e70ca732fa7a032f06a18184207c8b9483aa6406cdf;help.txt=0d06f49cf5d9a36bec127e1e67a42ed96d60bfa23c2776eb15233baac3435173;help/ar.txt=4914623d662f0b222cb781d653289df6a57392716aa7e0f3e5a180c81df80d66;help/bn.txt=a7cd0067a3652c6a5327880550e3e3c3545c41c1ee939b948d292137e6a4cdb6;help/de.txt=a32c62ee9133c377f13dae70e3eae4a8dce03071c05db834494d67a4132bc0a3;help/es.txt=77cdb74690f8ba05723a83001d5628a635bc1ce4771e67aabd0662b134a59e16;help/fil.txt=1cfd0c226cb0dc31a8cb284ede440148879533cf1766897dd3b5fbfbfb411185;help/fr.txt=fcca0c1e9e51c3e14c1aefbf73d6404378c743c403466d06a49572a8926057e9;help/hi.txt=d91a3b3d409c5ff567393fa882e3bc9e7da6b74712f3a807deda55f76a365d1b;help/id.txt=4fdc0b2f0760369abe3118872acfbafe0487122db3854a013aef2496e788e67a;help/it.txt=49a20f2139ad74a8546ced32151efdd4be1288b0b80942e742f67df0c6b20d29;help/ja.txt=b6a36ae1d3acb9b7eee608d2319167272f961867cba51bf58e8bbe18d796d68e;help/ko.txt=c4a8e6be7b747bb49c7ac4bc23f816bc776198b6eeef70af4c3fe794ee639f71;help/nl.txt=30792ec2e67a5545ab22c06c2bd602d8eefcdbac956c9baabc5fd32ded258374;help/pl.txt=06023f5466c93b841ab156fe4785cb3f20ff343b118bf63e9e0becfede232618;help/pt.txt=fc9c2c07380ac0b2ea1989653fd6bde06c02497f376399fb37fa255af61ff595;help/ru.txt=889ac1260ca4168396efc2a8b195a468fbe033ed94edfbe89789cf66d428fa18;help/sv.txt=241071f376140f19cbcfba0343214d747fb4bab085503a7bc3b0a00dc5155e0a;help/th.txt=574bb8a137d4ce5b2c3bb76f8b4dd7b7cb4fa47f8d1abad35510a8f6c504693c;help/tr.txt=e6f42478904e93321a9c6bdda0cddfac2f83e8bba91556db77a9622ab2df6100;help/uk.txt=575b67faecabc31568a1bec9bacd791c9de226629bd3ca8e1289b3e2cfcca63e;help/vi.txt=c4e07bcff348ad94db67e7d1d4e40b22488f28aa3040c2928eac7da95da90bac;help/zh-hans.txt=3832be4515798185f48c4be76724de6518a4bcdf5d14ed18d46911b4b38d7050;help/zh-hant.txt=3feb901a0fe9eb9088b453c5eda0dacc623a6c053ccbaea62ebe7203b6aa4bc5;languages.txt=e7a6d0a8e6477ca3ec0fac8bbee7715340b1b7c213b4b1fcb1b44156d97eca6b;pages/ambient.txt=a70ff7b1b7dbabe6efcd3c1736e65b6e0fae4e88fddbc3f5e5abb57bb9ca96ac;pages/guess.js=2e02797fd23171146474e69959e01484491c1ceadd1a48f82e0d0b6f145a6d4f;pages/her.html=f0ad7dbb0aa8a82882c2395056225d43edcc91a9c5d941049027fb0d459acc29;pages/home.css=790768ee0a488d37f4dd87f3ac4e255420eee48ea4e30cffb640096c65e2a66f;pages/pages.css=f30510042634eb27310b1baa40575f0dff6696d24acb24795fabf4c84436681e;pages/race-clock.js=f440b43e32b7c760aefcf8a065f3c59c44da5688d19970e10dfc3b297c04c23d;pages/rain.txt=460eac7f5b7d348de0f2318669ea01fbe5c850550e8642e2089673e9fe5ad19a;pages/room.txt=06ae87b93a10f0b0ca3772eefead6ffb0e9d47e6706eb84c9e01656169285a61;pages/welcome.html=fc1aeeff66e00a518881627daa03ff525cbfcc5061d6a403582b56e8f201612f;settings.css=b1b05b20bc210385de5306bc2b7ff99f441b41fb328d0cd0d498be10b4c94cf8;whats-new.txt=ec4a33b3bee31efb8bfdcb57f96be1a22ba6863daeca33d9423dc89b864335d4";
 
 	// A Browser addons file, only if it's one of ours and matches its fingerprint; throws otherwise.
 	internal static string Pinned(WebClient web, string file)
@@ -10812,7 +10812,7 @@ public class CapriInternalBrowser : ICapriMod
 
 		void ShowWeather(Tab t, string[] result)
 		{
-			t.Viewer.Script(result == null ? "window.herWeather&&herWeather(-1)" : "window.herWeather&&herWeather(" + result[0] + "," + Quote(result[1]) + "," + Quote(result[3]) + "," + result[4] + "," + Quote(result[5]) + ")");
+			t.Viewer.Script(result == null ? "window.herWeather&&herWeather(-1)" : "window.herWeather&&herWeather(" + result[0] + "," + Quote(result[1]) + "," + Quote(result[3]) + "," + result[4] + "," + Quote(result[5]) + "," + Quote(result[6]) + "," + Quote(result[7]) + ")");
 		}
 
 		static string[] wxPlace;
@@ -10823,6 +10823,8 @@ public class CapriInternalBrowser : ICapriMod
 				if (part.Groups[1].Value.Equals(where, Loose) || where.Length >= 3 && part.Groups[1].Value.IndexOf(where, Loose) >= 0) return true;
 			return false;
 		}
+		// The weather codes (WMO) as her room's kinds: thunder 95+, snow 71-77 and 85-86, rain and drizzle 51+, fog 45 and 48, cloud 2-3.
+		static int Sky(int code) { return code >= 95 ? 3 : (code >= 71 && code <= 77) || code == 85 || code == 86 ? 4 : code >= 51 ? 2 : code == 45 || code == 48 ? 5 : code >= 2 ? 1 : 0; }
 		static string[] WeatherFor(string city)
 		{
 			string[] place = wxPlace;
@@ -10852,27 +10854,39 @@ public class CapriInternalBrowser : ICapriMod
 						wxPlace = place = new[] { city, m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value };
 					}
 					bool f = home == "US";
-					string got = web.DownloadString("https://api.open-meteo.com/v1/forecast?current=weather_code,temperature_2m&hourly=precipitation_probability&forecast_hours=12&timezone=auto"
+					string got = web.DownloadString("https://api.open-meteo.com/v1/forecast?current=weather_code,temperature_2m&hourly=precipitation_probability,temperature_2m,weather_code&forecast_hours=12&timezone=auto"
 						+ (f ? "&temperature_unit=fahrenheit" : "") + "&latitude=" + place[2] + "&longitude=" + place[3]);
 					Match c = Regex.Match(got, "\"current\":\\{[^}]*\"weather_code\":(\\d{1,3})"), temp = Regex.Match(got, "\"current\":\\{[^}]*\"temperature_2m\":(-?[0-9]{1,3})");
 					if (!c.Success) return null;
-					// the biggest chance of rain (or snow) in the next 12 hours, and the first hour it comes at
+					// The biggest chance of rain (or snow) in the next 12 hours. Likely (50% or more): the first such hour and how many hours
+					// in a row stay likely ("12+": until the end of the forecast). Otherwise the hour it could rain.
 					Match hours = Regex.Match(got, "\"hourly\":\\{\"time\":\\[([^\\]]*)\\],\"precipitation_probability\":\\[([^\\]]*)\\]");
 					int chance = 0;
-					string at = "";
+					string at = "", lasts = "";
+					var each = new List<string>();
 					if (hours.Success)
 					{
 						string[] times = hours.Groups[1].Value.Split(','), odds = hours.Groups[2].Value.Split(',');
+						string[] temps = Regex.Match(got, "\"temperature_2m\":\\[([^\\]]*)\\]").Groups[1].Value.Split(','), codes = Regex.Match(got, "\"weather_code\":\\[([^\\]]*)\\]").Groups[1].Value.Split(',');
 						for (int i = 0; i < odds.Length && i < times.Length; i++)
 						{
 							int p;
 							Match hour = Regex.Match(times[i], "T(\\d\\d:\\d\\d)");
 							if (int.TryParse(odds[i], out p) && p > chance && hour.Success) { chance = Math.Min(100, p); at = hour.Groups[1].Value; }
+							if (hour.Success && i < temps.Length && i < codes.Length) { double h; int k; if (int.TryParse(odds[i], out p) && double.TryParse(temps[i], NumberStyles.Float, Inv, out h) && int.TryParse(codes[i], out k) && Math.Abs(h) < 200) each.Add(hour.Groups[1].Value + "," + Math.Min(100, Math.Max(0, p)) + "," + Sky(k) + "," + (int)Math.Round(h)); }
+						}
+						for (int i = 0; chance >= 50 && i < odds.Length && i < times.Length; i++)
+						{
+							int p, run = 0;
+							if (!int.TryParse(odds[i], out p) || p < 50) continue;
+							at = Regex.Match(times[i], "T(\\d\\d:\\d\\d)").Groups[1].Value;
+							while (i + run < odds.Length && int.TryParse(odds[i + run], out p) && p >= 50) run++;
+							lasts = run + (i + run >= odds.Length ? "+" : "");
+							break;
 						}
 					}
-					// The weather codes (WMO): thunder 95+, snow 71-77 and 85-86, rain and drizzle 51+, fog 45 and 48, cloud 2-3.
-					int code = int.Parse(c.Groups[1].Value), n = code >= 95 ? 3 : (code >= 71 && code <= 77) || code == 85 || code == 86 ? 4 : code >= 51 ? 2 : code == 45 || code == 48 ? 5 : code >= 2 ? 1 : 0;
-					return new[] { n.ToString(), place[1], city, temp.Success ? temp.Groups[1].Value + (f ? "\u00b0F" : "\u00b0C") : "", chance < 10 ? "0" : chance.ToString(), chance < 10 ? "" : at };
+					int n = Sky(int.Parse(c.Groups[1].Value));
+					return new[] { n.ToString(), place[1], city, temp.Success ? temp.Groups[1].Value + (f ? "\u00b0F" : "\u00b0C") : "", chance < 10 ? "0" : chance.ToString(), chance < 10 ? "" : at, lasts, string.Join("|", each) };
 				}
 			}
 			catch { return null; }
