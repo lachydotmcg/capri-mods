@@ -27,7 +27,7 @@ No code, no git and no GitHub account.
 That's it. Capri opens a pull request here for you, the mod check reads it, and once it's in, everyone can install it from **Browse mods**. Publishing needs Capri 1.0.1 or newer on Windows.
 
 <p align="center">
-  <img src=".github/readme/companion-maker.png" alt="Capri's companion maker: a drawn forest creature named Bramble, with the Cosy night owl personality, three greetings and a free voice" width="560">
+  <img src=".github/readme/companion-maker.png" alt="Capri's companion maker: pick a drawing, then give it a name, a personality, greetings and a voice" width="560">
   <br><sub>The companion maker. One drawing in, a companion out.</sub>
 </p>
 
