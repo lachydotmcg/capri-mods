@@ -1,0 +1,2006 @@
+// capri-mod: 1
+// id: capri-telegram-bot
+// name: Telegram Bot
+// version: 2.0.1
+// author: OpenAI
+// description: Runs a Telegram bot inside Capri, configured from this mod's Options page.
+// permissions: chat, screen
+// requires: api 3
+
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using CapriDesktop;
+
+public class CapriTelegramBot : ICapriMod
+{
+    private const int MaxIncoming = 20;
+    private const int MaxOutgoing = 50;
+    private const int MaxReplyChars = 3900;
+    private const int MaxRequestChars = 4000;
+    private const int PollTimeoutSeconds = 15;
+    private const long MaxTelegramDocumentBytes = 48L * 1024L * 1024L;
+    private const long MaxDesktopPixels = 50000000L;
+
+    private ICapriHost _capri;
+    private ICapriTimer _capriTimer;
+    private Thread _botThread;
+    private volatile bool _botRunning;
+    private volatile bool _stopping;
+    private int _generation;
+
+    private readonly object _gate = new object();
+    private readonly object _pollGate = new object();
+    private readonly Queue<IncomingRequest> _incoming = new Queue<IncomingRequest>();
+    private readonly Queue<OutgoingMessage> _outgoing = new Queue<OutgoingMessage>();
+    private readonly Queue<string> _recentLogs = new Queue<string>();
+    private readonly AutoResetEvent _wake = new AutoResetEvent(false);
+
+    private string _token = "";
+    private long _ownerId;
+    private bool _autoStart;
+    private long _nextUpdateOffset;
+    private string _pairingCode;
+    private int _pairingFailures;
+    private DateTime _pairingLockoutUntil;
+    private string _botUsername = "";
+    private volatile bool _capriBusySnapshot;
+    private readonly Queue<string> _deferredLogs = new Queue<string>();
+    private readonly object _settingsGate = new object();
+    private string _status = "Остановлен";
+    private string _lastError = "";
+    private string _settingsPath;
+    private string _offsetPath;
+    private HttpWebRequest _pollRequest;
+
+    private IncomingRequest _active;
+    private string _activeBaseline = "";
+    private string _latestReply = "";
+    private bool _replyObserved;
+    private bool _sawBusy;
+    private DateTime _activeStarted;
+    private DateTime _lastActivity;
+    private DateTime _botStartedAt;
+    private DateTime _lastTelegramContact;
+    private bool _chatEventSubscribed;
+
+    private Label _uiStatus;
+    private Label _uiOwner;
+    private TextBox _uiOwnerBox;
+    private Label _uiPairing;
+    private TextBox _uiLogs;
+
+    public void Start(ICapriHost capri)
+    {
+        _capri = capri;
+        _stopping = false;
+        _pairingCode = MakePairingCode();
+
+        try
+        {
+            Directory.CreateDirectory(_capri.Folder);
+            _settingsPath = Path.Combine(_capri.Folder, "settings.dat");
+            _offsetPath = Path.Combine(_capri.Folder, "telegram-offset.txt");
+            LoadSettings();
+            LoadOffset();
+
+            _capri.Chat.Replied += OnChatReplied;
+            _chatEventSubscribed = true;
+            _capriTimer = _capri.Timers.Every(0.25, delegate { Tick(); });
+            _capri.Ui.SetOptions("Telegram Bot", BuildOptions);
+            _capri.Ui.AddMenuItem("Telegram Bot — настройки", delegate { _capri.Mainframe.ShowMods(); });
+
+            // Capri calls Start when this mod is enabled during application startup.
+            // The saved option decides whether the embedded Telegram worker starts now.
+            if (_autoStart && !String.IsNullOrWhiteSpace(_token))
+                StartBot();
+            else if (String.IsNullOrWhiteSpace(_token))
+                SetStatus("Требуется токен бота в настройках мода", "");
+            else
+                SetStatus("Готов к запуску из настроек мода", "");
+
+            _capri.Log("Telegram Bot mod loaded. Auto-start: " + (_autoStart ? "on" : "off"));
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Ошибка загрузки мода", ex.Message);
+            try { _capri.Log("Telegram Bot startup failed: " + ex); } catch { }
+        }
+    }
+
+    public bool Heard(string words)
+    {
+        return false;
+    }
+
+    public void Stop()
+    {
+        _stopping = true;
+        StopBot();
+
+        try { if (_capriTimer != null) _capriTimer.Cancel(); } catch { }
+        try { if (_capri != null && _chatEventSubscribed) _capri.Chat.Replied -= OnChatReplied; } catch { }
+        _chatEventSubscribed = false;
+
+        lock (_gate)
+        {
+            _incoming.Clear();
+            _active = null;
+        }
+        _capriBusySnapshot = false;
+        _capri = null;
+        _wake.Set();
+    }
+
+    // ---------------------------------------------------------------------
+    // Capri options page
+    // ---------------------------------------------------------------------
+
+    private Control BuildOptions()
+    {
+        Panel root = new Panel();
+        root.Width = 560;
+        root.Height = 500;
+        root.AutoScroll = true;
+        root.Padding = new Padding(12);
+
+        FlowLayoutPanel flow = new FlowLayoutPanel();
+        flow.Dock = DockStyle.Fill;
+        flow.FlowDirection = FlowDirection.TopDown;
+        flow.WrapContents = false;
+        flow.AutoSize = false;
+        flow.AutoScroll = true;
+        flow.Padding = new Padding(4);
+        root.Controls.Add(flow);
+
+        Label heading = new Label();
+        heading.Text = "TELEGRAM BOT";
+        heading.Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold);
+        heading.Width = 500;
+        heading.Height = 28;
+        flow.Controls.Add(heading);
+
+        Label intro = new Label();
+        intro.Text = "Бот работает внутри Capri. Отдельный Python, консоль и run.bat не нужны.";
+        intro.Width = 500;
+        intro.Height = 36;
+        flow.Controls.Add(intro);
+
+        flow.Controls.Add(MakeCaption("Токен Telegram-бота"));
+        TextBox tokenBox = new TextBox();
+        tokenBox.Width = 490;
+        tokenBox.UseSystemPasswordChar = true;
+        tokenBox.MaxLength = 256;
+        tokenBox.Text = "";
+        flow.Controls.Add(tokenBox);
+
+        Label tokenInfo = new Label();
+        tokenInfo.Width = 500;
+        tokenInfo.Height = 30;
+        tokenInfo.Text = String.IsNullOrEmpty(_token) ? "Токен ещё не сохранён." : "Токен сохранён и зашифрован средствами Windows.";
+        flow.Controls.Add(tokenInfo);
+
+        flow.Controls.Add(MakeCaption("Telegram ID владельца (необязательно; пустое поле не сбрасывает привязку)"));
+        TextBox ownerBox = new TextBox();
+        ownerBox.Width = 490;
+        ownerBox.MaxLength = 24;
+        ownerBox.Text = _ownerId > 0 ? _ownerId.ToString(CultureInfo.InvariantCulture) : "";
+        _uiOwnerBox = ownerBox;
+        flow.Controls.Add(ownerBox);
+
+        CheckBox autoBox = new CheckBox();
+        autoBox.Width = 500;
+        autoBox.Height = 28;
+        autoBox.Text = "Автоматически запускать бота при запуске Capri";
+        autoBox.Checked = _autoStart;
+        flow.Controls.Add(autoBox);
+
+        _uiPairing = new Label();
+        _uiPairing.Width = 500;
+        _uiPairing.Height = 42;
+        _uiPairing.Text = PairingText();
+        flow.Controls.Add(_uiPairing);
+
+        _uiOwner = new Label();
+        _uiOwner.Width = 500;
+        _uiOwner.Height = 24;
+        _uiOwner.Text = OwnerText();
+        flow.Controls.Add(_uiOwner);
+
+        FlowLayoutPanel buttons = new FlowLayoutPanel();
+        buttons.Width = 510;
+        buttons.Height = 38;
+        buttons.FlowDirection = FlowDirection.LeftToRight;
+        buttons.WrapContents = true;
+        flow.Controls.Add(buttons);
+
+        Button saveButton = new Button();
+        saveButton.Text = "Сохранить";
+        saveButton.Width = 105;
+        saveButton.Click += delegate
+        {
+            try
+            {
+                SaveFromUi(tokenBox.Text, ownerBox.Text, autoBox.Checked);
+                tokenBox.Clear();
+                tokenInfo.Text = String.IsNullOrEmpty(_token) ? "Токен не задан." : "Токен сохранён и зашифрован средствами Windows.";
+                RefreshOptionsLabels();
+                MessageBox.Show("Настройки Telegram сохранены.", "Telegram Bot", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, "Telegram Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+        buttons.Controls.Add(saveButton);
+
+        Button startButton = new Button();
+        startButton.Text = "Запустить";
+        startButton.Width = 105;
+        startButton.Click += delegate
+        {
+            try
+            {
+                SaveFromUi(tokenBox.Text, ownerBox.Text, autoBox.Checked);
+                tokenBox.Clear();
+                tokenInfo.Text = String.IsNullOrEmpty(_token) ? "Токен не задан." : "Токен сохранён и зашифрован средствами Windows.";
+                StartBot();
+                RefreshOptionsLabels();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, "Telegram Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+        buttons.Controls.Add(startButton);
+
+        Button stopButton = new Button();
+        stopButton.Text = "Остановить";
+        stopButton.Width = 105;
+        stopButton.Click += delegate { StopBot(); RefreshOptionsLabels(); };
+        buttons.Controls.Add(stopButton);
+
+        Button testButton = new Button();
+        testButton.Text = "Проверить токен";
+        testButton.Width = 120;
+        testButton.Click += delegate
+        {
+            try
+            {
+                SaveFromUi(tokenBox.Text, ownerBox.Text, autoBox.Checked);
+                tokenBox.Clear();
+                tokenInfo.Text = String.IsNullOrEmpty(_token) ? "Токен не задан." : "Токен сохранён и зашифрован средствами Windows.";
+                SetStatus("Проверяю Telegram Bot API...", "");
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        Dictionary<string, object> me = TelegramGetMe(_token);
+                        string username = GetString(me, "username");
+                        _botUsername = username;
+                        SetStatus("Токен действителен" + (username.Length > 0 ? " · @" + username : ""), "");
+                    }
+                    catch (Exception ex) { SetStatus("Проверка не прошла", ex.Message); }
+                });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, "Telegram Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+        buttons.Controls.Add(testButton);
+
+        FlowLayoutPanel accountButtons = new FlowLayoutPanel();
+        accountButtons.Width = 510;
+        accountButtons.Height = 38;
+        accountButtons.FlowDirection = FlowDirection.LeftToRight;
+        accountButtons.WrapContents = true;
+        flow.Controls.Add(accountButtons);
+
+        Button unlinkButton = new Button();
+        unlinkButton.Text = "Сбросить привязку";
+        unlinkButton.Width = 145;
+        unlinkButton.Click += delegate
+        {
+            DialogResult answer = MessageBox.Show(
+                "Отвязать текущий Telegram-аккаунт? После этого потребуется заново отправить /link с новым кодом.",
+                "Telegram Bot", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (answer != DialogResult.Yes) return;
+            try
+            {
+                _ownerId = 0;
+                _pairingCode = MakePairingCode();
+                _pairingFailures = 0;
+                _pairingLockoutUntil = DateTime.MinValue;
+                SaveSettings();
+                RefreshOptionsLabels();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, "Telegram Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+        accountButtons.Controls.Add(unlinkButton);
+
+        Button copyCodeButton = new Button();
+        copyCodeButton.Text = "Копировать код";
+        copyCodeButton.Width = 115;
+        copyCodeButton.Enabled = _ownerId == 0;
+        copyCodeButton.Click += delegate
+        {
+            try
+            {
+                Clipboard.SetText("/link " + _pairingCode);
+                MessageBox.Show("Команда привязки скопирована. Вставь её в личный чат своего Telegram-бота.", "Telegram Bot", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось скопировать код: " + ex.Message, "Telegram Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+        accountButtons.Controls.Add(copyCodeButton);
+
+        Button restartButton = new Button();
+        restartButton.Text = "Перезапустить";
+        restartButton.Width = 120;
+        restartButton.Click += delegate
+        {
+            try
+            {
+                SaveFromUi(tokenBox.Text, ownerBox.Text, autoBox.Checked);
+                tokenBox.Clear();
+                tokenInfo.Text = String.IsNullOrEmpty(_token) ? "Токен не задан." : "Токен сохранён и зашифрован средствами Windows.";
+                StopBot();
+                StartBot();
+                RefreshOptionsLabels();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, "Telegram Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+        accountButtons.Controls.Add(restartButton);
+
+        flow.Controls.Add(MakeCaption("Состояние"));
+        _uiStatus = new Label();
+        _uiStatus.Width = 500;
+        _uiStatus.Height = 46;
+        _uiStatus.Text = StatusText();
+        flow.Controls.Add(_uiStatus);
+
+        flow.Controls.Add(MakeCaption("Последние события"));
+        _uiLogs = new TextBox();
+        _uiLogs.Width = 490;
+        _uiLogs.Height = 125;
+        _uiLogs.Multiline = true;
+        _uiLogs.ReadOnly = true;
+        _uiLogs.ScrollBars = ScrollBars.Vertical;
+        _uiLogs.WordWrap = true;
+        _uiLogs.Font = new Font("Consolas", 8.5f);
+        _uiLogs.Text = RecentLogsText();
+        flow.Controls.Add(_uiLogs);
+
+        Label note = new Label();
+        note.Width = 500;
+        note.Height = 66;
+        note.Text = "Привязка: открой бота в Telegram и отправь /link КОД, указанный выше. После привязки принимать команды будет только этот аккаунт. Для сброса используй /unlink. Сам мод должен оставаться включённым в Capri, иначе автозапуск не сработает.";
+        flow.Controls.Add(note);
+
+        System.Windows.Forms.Timer uiTimer = new System.Windows.Forms.Timer();
+        uiTimer.Interval = 700;
+        uiTimer.Tick += delegate
+        {
+            if (root.IsDisposed) { uiTimer.Stop(); return; }
+            if (_uiStatus != null && !_uiStatus.IsDisposed) _uiStatus.Text = StatusText();
+            if (_uiPairing != null && !_uiPairing.IsDisposed) _uiPairing.Text = PairingText();
+            if (_uiOwner != null && !_uiOwner.IsDisposed) _uiOwner.Text = OwnerText();
+            if (_uiLogs != null && !_uiLogs.IsDisposed)
+            {
+                string updatedLogs = RecentLogsText();
+                if (_uiLogs.Text != updatedLogs)
+                {
+                    bool wasAtEnd = _uiLogs.SelectionStart + _uiLogs.SelectionLength >= _uiLogs.Text.Length;
+                    _uiLogs.Text = updatedLogs;
+                    if (wasAtEnd)
+                    {
+                        _uiLogs.SelectionStart = _uiLogs.Text.Length;
+                        _uiLogs.ScrollToCaret();
+                    }
+                }
+            }
+            copyCodeButton.Enabled = _ownerId == 0;
+            if (_uiOwnerBox != null && !_uiOwnerBox.IsDisposed && !_uiOwnerBox.Focused)
+                _uiOwnerBox.Text = _ownerId > 0 ? _ownerId.ToString(CultureInfo.InvariantCulture) : "";
+        };
+        uiTimer.Start();
+        root.Disposed += delegate
+        {
+            uiTimer.Stop();
+            uiTimer.Dispose();
+            _uiStatus = null;
+            _uiOwner = null;
+            _uiOwnerBox = null;
+            _uiPairing = null;
+            _uiLogs = null;
+        };
+
+        return root;
+    }
+
+    private Label MakeCaption(string text)
+    {
+        Label label = new Label();
+        label.Text = text;
+        label.Width = 500;
+        label.Height = 22;
+        label.Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold);
+        return label;
+    }
+
+    private void SaveFromUi(string typedToken, string typedOwner, bool autoStart)
+    {
+        string nextToken = String.IsNullOrWhiteSpace(typedToken) ? _token : typedToken.Trim();
+        if (nextToken.Length > 256) throw new Exception("Токен слишком длинный.");
+        long nextOwner = _ownerId;
+        if (!String.IsNullOrWhiteSpace(typedOwner) && (!Int64.TryParse(typedOwner.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out nextOwner) || nextOwner <= 0))
+            throw new Exception("Telegram ID должен быть положительным числом. Чтобы отвязать аккаунт, используй /unlink в Telegram.");
+
+        bool wasRunning = _botRunning;
+        bool tokenChanged = !String.Equals(nextToken, _token, StringComparison.Ordinal);
+        if (wasRunning && tokenChanged) StopBot();
+
+        _token = nextToken;
+        _ownerId = nextOwner;
+        _autoStart = autoStart;
+        SaveSettings();
+
+        if (wasRunning && tokenChanged) StartBot();
+        else if (_autoStart && !_botRunning && !String.IsNullOrEmpty(_token)) StartBot();
+        else if (String.IsNullOrEmpty(_token)) SetStatus("Требуется токен бота в настройках мода", "");
+        else if (!_botRunning) SetStatus("Настройки сохранены · бот остановлен", "");
+    }
+
+    private void RefreshOptionsLabels()
+    {
+        if (_uiStatus != null && !_uiStatus.IsDisposed) _uiStatus.Text = StatusText();
+        if (_uiPairing != null && !_uiPairing.IsDisposed) _uiPairing.Text = PairingText();
+        if (_uiOwner != null && !_uiOwner.IsDisposed) _uiOwner.Text = OwnerText();
+        if (_uiLogs != null && !_uiLogs.IsDisposed)
+        {
+            string updatedLogs = RecentLogsText();
+            if (_uiLogs.Text != updatedLogs) _uiLogs.Text = updatedLogs;
+        }
+        if (_uiOwnerBox != null && !_uiOwnerBox.IsDisposed && !_uiOwnerBox.Focused)
+            _uiOwnerBox.Text = _ownerId > 0 ? _ownerId.ToString(CultureInfo.InvariantCulture) : "";
+    }
+
+    private string RecentLogsText()
+    {
+        string[] lines;
+        lock (_gate) lines = _recentLogs.ToArray();
+        return lines.Length == 0 ? "Пока нет записей." : String.Join(Environment.NewLine, lines);
+    }
+
+    private string PairingText()
+    {
+        if (_ownerId > 0) return "Код привязки не нужен: владелец уже задан.";
+        return "Одноразовый код привязки: " + _pairingCode + "   ·   Telegram: /link " + _pairingCode;
+    }
+
+    private string OwnerText()
+    {
+        return _ownerId > 0 ? "Привязан Telegram ID: " + _ownerId.ToString(CultureInfo.InvariantCulture) : "Telegram пока не привязан.";
+    }
+
+    private string StatusText()
+    {
+        string text = _status;
+        if (!String.IsNullOrWhiteSpace(_lastError)) text += Environment.NewLine + "Последняя ошибка: " + _lastError;
+        if (!String.IsNullOrWhiteSpace(_botUsername)) text += Environment.NewLine + "Бот: @" + _botUsername;
+        return text;
+    }
+
+    // ---------------------------------------------------------------------
+    // Configuration and Windows DPAPI
+    // ---------------------------------------------------------------------
+
+    private void LoadSettings()
+    {
+        if (!File.Exists(_settingsPath)) return;
+        Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string[] lines = File.ReadAllLines(_settingsPath, Encoding.UTF8);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            int split = lines[i].IndexOf('=');
+            if (split <= 0) continue;
+            values[lines[i].Substring(0, split).Trim()] = lines[i].Substring(split + 1).Trim();
+        }
+
+        string encrypted;
+        if (values.TryGetValue("token_dpapi", out encrypted) && encrypted.Length > 0)
+        {
+            try { _token = UnprotectToken(HexToBytes(encrypted)); }
+            catch (Exception ex) { _lastError = "Не удалось расшифровать сохранённый токен: " + ex.Message; }
+        }
+
+        string owner;
+        if (values.TryGetValue("owner_id", out owner))
+        {
+            long parsed;
+            if (Int64.TryParse(owner, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) && parsed > 0) _ownerId = parsed;
+        }
+
+        string auto;
+        if (values.TryGetValue("auto_start", out auto)) _autoStart = auto == "1" || String.Equals(auto, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SaveSettings()
+    {
+        lock (_settingsGate)
+        {
+            if (String.IsNullOrEmpty(_settingsPath)) return;
+            string encrypted = _token.Length == 0 ? "" : BytesToHex(ProtectToken(_token));
+            string body = "version=1" + Environment.NewLine +
+                "token_dpapi=" + encrypted + Environment.NewLine +
+                "owner_id=" + _ownerId.ToString(CultureInfo.InvariantCulture) + Environment.NewLine +
+                "auto_start=" + (_autoStart ? "1" : "0") + Environment.NewLine;
+            string temp = _settingsPath + ".tmp";
+            File.WriteAllText(temp, body, new UTF8Encoding(false));
+            if (File.Exists(_settingsPath)) File.Delete(_settingsPath);
+            File.Move(temp, _settingsPath);
+        }
+    }
+
+    private void LoadOffset()
+    {
+        try
+        {
+            if (!File.Exists(_offsetPath)) return;
+            long value;
+            if (Int64.TryParse(File.ReadAllText(_offsetPath).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value) && value >= 0)
+                _nextUpdateOffset = value;
+        }
+        catch (Exception ex) { AddLog("Не удалось прочитать offset Telegram: " + ex.Message); }
+    }
+
+    private void SaveOffset()
+    {
+        try
+        {
+            string temp = _offsetPath + ".tmp";
+            File.WriteAllText(temp, _nextUpdateOffset.ToString(CultureInfo.InvariantCulture), Encoding.ASCII);
+            if (File.Exists(_offsetPath)) File.Delete(_offsetPath);
+            File.Move(temp, _offsetPath);
+        }
+        catch (Exception ex) { AddLog("Не удалось сохранить offset Telegram: " + ex.Message); }
+    }
+
+    private static string BytesToHex(byte[] bytes)
+    {
+        StringBuilder text = new StringBuilder(bytes.Length * 2);
+        for (int i = 0; i < bytes.Length; i++)
+            text.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
+        return text.ToString();
+    }
+
+    private static byte[] HexToBytes(string text)
+    {
+        if (text == null || text.Length == 0 || text.Length % 2 != 0)
+            throw new Exception("Сохранённый токен имеет неверный формат.");
+        byte[] bytes = new byte[text.Length / 2];
+        for (int i = 0; i < bytes.Length; i++)
+            bytes[i] = Byte.Parse(text.Substring(i * 2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        return bytes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DataBlob
+    {
+        public int Length;
+        public IntPtr Data;
+    }
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptProtectData(ref DataBlob input, string description, IntPtr entropy, IntPtr reserved, IntPtr prompt, int flags, out DataBlob output);
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptUnprotectData(ref DataBlob input, IntPtr description, IntPtr entropy, IntPtr reserved, IntPtr prompt, int flags, out DataBlob output);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
+    private static byte[] ProtectToken(string token)
+    {
+        byte[] raw = Encoding.UTF8.GetBytes(token);
+        DataBlob input = new DataBlob();
+        DataBlob output;
+        input.Length = raw.Length;
+        input.Data = Marshal.AllocHGlobal(raw.Length);
+        try
+        {
+            Marshal.Copy(raw, 0, input.Data, raw.Length);
+            if (!CryptProtectData(ref input, "Capri Telegram Bot token", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, out output))
+                throw new Exception("Windows DPAPI error " + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture));
+            try
+            {
+                byte[] result = new byte[output.Length];
+                Marshal.Copy(output.Data, result, 0, output.Length);
+                return result;
+            }
+            finally { if (output.Data != IntPtr.Zero) LocalFree(output.Data); }
+        }
+        finally { if (input.Data != IntPtr.Zero) Marshal.FreeHGlobal(input.Data); }
+    }
+
+    private static string UnprotectToken(byte[] encrypted)
+    {
+        DataBlob input = new DataBlob();
+        DataBlob output;
+        input.Length = encrypted.Length;
+        input.Data = Marshal.AllocHGlobal(encrypted.Length);
+        try
+        {
+            Marshal.Copy(encrypted, 0, input.Data, encrypted.Length);
+            if (!CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, out output))
+                throw new Exception("Windows DPAPI error " + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture));
+            try
+            {
+                byte[] result = new byte[output.Length];
+                Marshal.Copy(output.Data, result, 0, output.Length);
+                return Encoding.UTF8.GetString(result);
+            }
+            finally { if (output.Data != IntPtr.Zero) LocalFree(output.Data); }
+        }
+        finally { if (input.Data != IntPtr.Zero) Marshal.FreeHGlobal(input.Data); }
+    }
+
+    // ---------------------------------------------------------------------
+    // Bot lifecycle and Telegram polling
+    // ---------------------------------------------------------------------
+
+    private void StartBot()
+    {
+        lock (_gate)
+        {
+            if (_botRunning) return;
+            if (String.IsNullOrWhiteSpace(_token))
+            {
+                SetStatus("Не запущен: сначала укажи токен в настройках мода", "");
+                return;
+            }
+            _stopping = false;
+            _botRunning = true;
+            _status = "Подключаюсь к Telegram...";
+            _lastError = "";
+            _botStartedAt = DateTime.Now;
+            _lastTelegramContact = DateTime.MinValue;
+            int generation = Interlocked.Increment(ref _generation);
+            _botThread = new Thread(new ParameterizedThreadStart(BotLoop));
+            _botThread.IsBackground = true;
+            _botThread.Name = "CapriTelegramBotWorker";
+            _botThread.Start(generation);
+        }
+    }
+
+    private void StopBot()
+    {
+        _botRunning = false;
+        Interlocked.Increment(ref _generation);
+        lock (_pollGate)
+        {
+            try { if (_pollRequest != null) _pollRequest.Abort(); } catch { }
+        }
+        _wake.Set();
+        if (!_stopping) SetStatus("Бот остановлен", "");
+    }
+
+    private void BotLoop(object argument)
+    {
+        int generation = (int)argument;
+        int backoff = 2;
+        try
+        {
+            if (!IsCurrentGeneration(generation)) return;
+            Dictionary<string, object> me = TelegramGetMe(_token);
+            if (!IsCurrentGeneration(generation)) return;
+            _botUsername = GetString(me, "username");
+            _lastTelegramContact = DateTime.Now;
+            RegisterTelegramCommands();
+            if (!IsCurrentGeneration(generation)) return;
+            SetStatus("Подключён к Telegram" + (_botUsername.Length > 0 ? " · @" + _botUsername : ""), "");
+
+            while (IsCurrentGeneration(generation))
+            {
+                DrainOutgoing();
+                if (!IsCurrentGeneration(generation)) break;
+
+                try
+                {
+                    List<object> updates = TelegramGetUpdates(generation);
+                    _lastTelegramContact = DateTime.Now;
+                    backoff = 2;
+                    for (int i = 0; i < updates.Count && IsCurrentGeneration(generation); i++)
+                    {
+                        Dictionary<string, object> update = AsDictionary(updates[i]);
+                        long updateId = GetLong(update, "update_id", -1);
+                        if (updateId < 0) continue;
+                        if (updateId >= _nextUpdateOffset)
+                        {
+                            try { HandleUpdate(update); }
+                            catch (Exception updateError) { AddLog("Update " + updateId.ToString(CultureInfo.InvariantCulture) + " failed: " + updateError.Message); }
+                            finally
+                            {
+                                // Always advance the Bot API cursor, even when a reply fails.
+                                // This prevents one bad update from being delivered forever.
+                                _nextUpdateOffset = updateId + 1;
+                                SaveOffset();
+                            }
+                        }
+                    }
+                }
+                catch (WebException ex)
+                {
+                    if (!IsCurrentGeneration(generation)) break;
+                    if (ex.Status == WebExceptionStatus.RequestCanceled) continue;
+                    string detail = WebError(ex);
+                    if (detail.IndexOf("409", StringComparison.OrdinalIgnoreCase) >= 0 || detail.IndexOf("other getUpdates", StringComparison.OrdinalIgnoreCase) >= 0)
+                        SetStatus("Конфликт Telegram: запущен ещё один экземпляр бота", "Оставь только одну программу, которая использует этот токен. " + detail);
+                    else
+                        SetStatus("Нет связи с Telegram · повторная попытка", detail);
+                    _wake.WaitOne(backoff * 1000);
+                    backoff = Math.Min(30, backoff * 2);
+                }
+                catch (Exception ex)
+                {
+                    if (!IsCurrentGeneration(generation)) break;
+                    SetStatus("Ошибка работы бота · повторная попытка", ex.Message);
+                    _wake.WaitOne(backoff * 1000);
+                    backoff = Math.Min(30, backoff * 2);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrentGeneration(generation)) SetStatus("Не удалось запустить бота", ex.Message);
+        }
+        finally
+        {
+            if (generation == Interlocked.CompareExchange(ref _generation, 0, 0))
+            {
+                _botRunning = false;
+                if (!_stopping && String.IsNullOrEmpty(_lastError)) _status = "Бот остановлен";
+            }
+        }
+    }
+
+    private bool IsCurrentGeneration(int generation)
+    {
+        return _botRunning && !_stopping && generation == Interlocked.CompareExchange(ref _generation, 0, 0);
+    }
+
+    private void RegisterTelegramCommands()
+    {
+        string json = "{\"commands\":[" +
+            "{\"command\":\"start\",\"description\":\"Начать работу с Capri\"}," +
+            "{\"command\":\"help\",\"description\":\"Список команд\"}," +
+            "{\"command\":\"status\",\"description\":\"Состояние бота и Capri\"}," +
+            "{\"command\":\"health\",\"description\":\"Проверить компоненты\"}," +
+            "{\"command\":\"connection\",\"description\":\"Состояние соединения\"}," +
+            "{\"command\":\"ping\",\"description\":\"Проверить связь\"}," +
+            "{\"command\":\"screenshot\",\"description\":\"Снимок всех подключённых экранов\"}," +
+            "{\"command\":\"diagnostics\",\"description\":\"Диагностика подключения\"}," +
+            "{\"command\":\"logs\",\"description\":\"Последние события\"}," +
+            "{\"command\":\"restart\",\"description\":\"Перезапустить Telegram-бота\"}," +
+            "{\"command\":\"reconnect\",\"description\":\"Переподключить Telegram\"}," +
+            "{\"command\":\"stop\",\"description\":\"Остановить Telegram-бота\"}," +
+            "{\"command\":\"unlink\",\"description\":\"Отвязать Telegram-аккаунт\"}]}";
+        try { TelegramPostJson("setMyCommands", json, _token, 12000); }
+        catch (Exception ex) { AddLog("Не удалось обновить меню команд Telegram: " + ex.Message); }
+    }
+
+    private List<object> TelegramGetUpdates(int generation)
+    {
+        string query = "?timeout=" + PollTimeoutSeconds.ToString(CultureInfo.InvariantCulture) +
+            "&allowed_updates=%5B%22message%22%5D";
+        if (_nextUpdateOffset > 0) query += "&offset=" + _nextUpdateOffset.ToString(CultureInfo.InvariantCulture);
+
+        HttpWebRequest request = CreateRequestForToken(_token, "getUpdates", query, "GET", null, 25000);
+        lock (_pollGate)
+        {
+            // Close the race where StopBot runs just before the long-poll request is registered.
+            if (!IsCurrentGeneration(generation))
+            {
+                request.Abort();
+                throw new WebException("Polling was stopped.", WebExceptionStatus.RequestCanceled);
+            }
+            _pollRequest = request;
+        }
+        try
+        {
+            string response = ReadResponse(request);
+            Dictionary<string, object> root = ParseRoot(response);
+            EnsureTelegramOk(root);
+            List<object> list = GetList(root, "result");
+            return list == null ? new List<object>() : list;
+        }
+        finally
+        {
+            lock (_pollGate) if (_pollRequest == request) _pollRequest = null;
+        }
+    }
+
+    private void HandleUpdate(Dictionary<string, object> update)
+    {
+        Dictionary<string, object> message = GetDictionary(update, "message");
+        if (message == null) return;
+
+        Dictionary<string, object> from = GetDictionary(message, "from");
+        Dictionary<string, object> chat = GetDictionary(message, "chat");
+        if (from == null || chat == null) return;
+        if (GetBool(from, "is_bot", false)) return;
+        if (!String.Equals(GetString(chat, "type"), "private", StringComparison.OrdinalIgnoreCase)) return;
+
+        long userId = GetLong(from, "id", 0);
+        long chatId = GetLong(chat, "id", 0);
+        if (userId <= 0 || chatId <= 0 || userId != chatId) return;
+
+        string text = GetString(message, "text");
+        if (text.Length == 0)
+        {
+            if (_ownerId == userId)
+                SendMessageNow(chatId, "В этой версии мода поддерживается текст и отправка скриншотов. Прикрепление фото, аудио и документов к сообщению Capri пока не поддерживается API мода Capri 1.0.1.1.");
+            return;
+        }
+
+        if (_ownerId == 0)
+        {
+            HandlePairing(chatId, userId, text);
+            return;
+        }
+        if (userId != _ownerId) return;
+
+        string command = CommandName(text);
+        if (command.Length > 0)
+        {
+            HandleCommand(chatId, command, text);
+            return;
+        }
+
+        if (text.Length > MaxRequestChars)
+        {
+            SendMessageNow(chatId, "Сообщение слишком длинное для API Capri (лимит 4000 символов). Раздели его на несколько сообщений.");
+            return;
+        }
+
+        bool queueFull;
+        lock (_gate)
+        {
+            queueFull = _incoming.Count >= MaxIncoming;
+            if (!queueFull) _incoming.Enqueue(new IncomingRequest(chatId, "message", text));
+        }
+        if (queueFull)
+        {
+            SendMessageNow(chatId, "Очередь Capri заполнена. Подожди завершения текущих запросов и отправь сообщение ещё раз.");
+            return;
+        }
+        SendChatAction(chatId, "typing");
+    }
+
+    private void HandlePairing(long chatId, long userId, string text)
+    {
+        string[] parts = text.Trim().Split(new char[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2 && String.Equals(parts[0].Split('@')[0], "/link", StringComparison.OrdinalIgnoreCase))
+        {
+            if (DateTime.UtcNow < _pairingLockoutUntil)
+            {
+                SendMessageNow(chatId, "Слишком много неверных кодов. Подожди 10 минут и возьми новый код в настройках Capri.");
+                return;
+            }
+            if (parts[1] == _pairingCode)
+            {
+                _pairingFailures = 0;
+                _pairingLockoutUntil = DateTime.MinValue;
+                _ownerId = userId;
+                try
+                {
+                    SaveSettings();
+                    _pairingCode = MakePairingCode();
+                    SendMessageNow(chatId, "Telegram успешно привязан. Теперь можешь отправлять сообщения Capri прямо сюда.");
+                    SetStatus("Telegram привязан · бот готов к работе", "");
+                }
+                catch (Exception ex)
+                {
+                    _ownerId = 0;
+                    SendMessageNow(chatId, "Не удалось сохранить привязку: " + ex.Message);
+                }
+            }
+            else
+            {
+                _pairingFailures++;
+                if (_pairingFailures >= 5)
+                {
+                    _pairingFailures = 0;
+                    _pairingLockoutUntil = DateTime.UtcNow.AddMinutes(10);
+                    _pairingCode = MakePairingCode();
+                    SendMessageNow(chatId, "Слишком много неверных кодов. Привязка временно заблокирована на 10 минут; новый код показан в настройках Capri.");
+                }
+                else SendMessageNow(chatId, "Код привязки неверный. Возьми актуальный код в настройках мода Capri.");
+            }
+        }
+        else if (String.Equals(CommandName(text), "start", StringComparison.OrdinalIgnoreCase))
+        {
+            SendMessageNow(chatId, "Этот бот ещё не привязан. Открой настройки мода Telegram Bot в Capri и отправь сюда /link КОД.");
+        }
+    }
+
+    private void HandleCommand(long chatId, string command, string original)
+    {
+        if (command == "start")
+        {
+            SendMessageNow(chatId, "Связь с Capri активна. Напиши сообщение, и оно попадёт в её обычный чат.\n\n" + HelpText());
+            return;
+        }
+        if (command == "help") { SendMessageNow(chatId, HelpText()); return; }
+        if (command == "ping") { SendMessageNow(chatId, BuildPingReport()); return; }
+        if (command == "status") { SendMessageNow(chatId, BuildStatusReport()); return; }
+        if (command == "connection") { SendMessageNow(chatId, BuildConnectionReport()); return; }
+        if (command == "health") { SendMessageNow(chatId, BuildHealthReport()); return; }
+        if (command == "diagnostics") { SendMessageNow(chatId, BuildDiagnosticsReport()); return; }
+        if (command == "screenshot")
+        {
+            bool queueFull;
+            lock (_gate)
+            {
+                queueFull = _incoming.Count >= MaxIncoming;
+                if (!queueFull) _incoming.Enqueue(new IncomingRequest(chatId, "screenshot", ""));
+            }
+            SendMessageNow(chatId, queueFull ? "Очередь занята. Попробуй позже." : "Запросил полный скриншот всех подключённых экранов.");
+            return;
+        }
+        if (command == "unlink")
+        {
+            _ownerId = 0;
+            try { SaveSettings(); _pairingCode = MakePairingCode(); SendMessageNow(chatId, "Telegram отвязан. Для повторной привязки используй новый код в настройках Capri."); }
+            catch (Exception ex) { SendMessageNow(chatId, "Не удалось сохранить отключение: " + ex.Message); }
+            return;
+        }
+        if (command == "stop")
+        {
+            SendMessageNow(chatId, "Останавливаю Telegram-бота. Для запуска снова открой Options мода в Capri.");
+            StopBot();
+            return;
+        }
+        if (command == "restart" || command == "reconnect")
+        {
+            SendMessageNow(chatId, "Перезапускаю Telegram-бота. Связь с Capri восстановится через несколько секунд.");
+            StopBot();
+            StartBot();
+            return;
+        }
+        if (command == "logs")
+        {
+            string[] lines;
+            lock (_gate) lines = _recentLogs.ToArray();
+            SendMessageNow(chatId, lines.Length == 0 ? "В этом сеансе ошибок не записано." : String.Join("\n", lines));
+            return;
+        }
+        if (command == "clear" || command == "cancel")
+        {
+            SendMessageNow(chatId, command == "clear" ? "В Capri API мода нет доступного метода очистки текущего контекста." : "В Capri API мода нет доступного метода отмены текущей генерации.");
+            return;
+        }
+        SendMessageNow(chatId, "Неизвестная команда. Отправь /help для списка команд.");
+    }
+
+    private string BuildPingReport()
+    {
+        bool capriReady = _capri != null && !_stopping;
+        return "Pong!\n" +
+            "Telegram: команда получена и обработана\n" +
+            "Capri: " + (capriReady ? "мод загружен" : "мод недоступен");
+    }
+
+    private string BuildStatusReport()
+    {
+        int incoming;
+        int outgoing;
+        bool active;
+        lock (_gate)
+        {
+            incoming = _incoming.Count;
+            outgoing = _outgoing.Count;
+            active = _active != null;
+        }
+
+        bool capriReady = _capri != null && _capriTimer != null && !_stopping;
+        StringBuilder text = new StringBuilder();
+        text.Append("СОСТОЯНИЕ");
+        text.Append("\nTelegram: ");
+        text.Append(_botRunning ? "бот работает" : "бот остановлен");
+        if (_botUsername.Length > 0) text.Append(" (@" + _botUsername + ")");
+        text.Append("\nCapri: ");
+        text.Append(capriReady ? (_capriBusySnapshot ? "занята" : "доступна") : "мод не активен");
+        text.Append("\nТекущий запрос: ");
+        text.Append(active ? "обрабатывается" : "нет");
+        text.Append("\nОчередь Capri: ");
+        text.Append(incoming.ToString(CultureInfo.InvariantCulture));
+        text.Append("\nОчередь Telegram: ");
+        text.Append(outgoing.ToString(CultureInfo.InvariantCulture));
+        text.Append("\nВладелец: ");
+        text.Append(_ownerId > 0 ? _ownerId.ToString(CultureInfo.InvariantCulture) : "не привязан");
+        if (_lastError.Length > 0) text.Append("\nПоследняя ошибка: " + _lastError);
+        return text.ToString();
+    }
+
+    private string BuildConnectionReport()
+    {
+        bool capriReady = _capri != null && !_stopping;
+        bool timerReady = _capriTimer != null && capriReady;
+        string telegramContact = _lastTelegramContact == DateTime.MinValue
+            ? "ещё не подтверждён"
+            : _lastTelegramContact.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        string monitors = GetMonitorInventory(false);
+
+        return "СОЕДИНЕНИЕ TELEGRAM ↔ CAPRI\n" +
+            "Telegram worker: " + (_botRunning ? "работает" : "остановлен") + "\n" +
+            "Telegram API: " + (_botRunning ? "polling активен" : "нет активного polling") + "\n" +
+            "Последний успешный ответ Telegram API: " + telegramContact + "\n" +
+            "Бот: " + (_botUsername.Length > 0 ? "@" + _botUsername : "username неизвестен") + "\n" +
+            "Capri mod: " + (capriReady ? "загружен" : "не активен") + "\n" +
+            "Capri timer: " + (timerReady ? "работает" : "не создан") + "\n" +
+            "Chat.Replied: " + (_chatEventSubscribed ? "подписка активна" : "нет подписки") + "\n" +
+            "Владелец: " + (_ownerId > 0 ? _ownerId.ToString(CultureInfo.InvariantCulture) : "не привязан") + "\n" +
+            monitors;
+    }
+
+    private string BuildHealthReport()
+    {
+        bool telegramWorker = _botRunning;
+        bool telegramContact = _lastTelegramContact != DateTime.MinValue && (DateTime.Now - _lastTelegramContact).TotalSeconds <= 60;
+        bool capriReady = _capri != null && !_stopping;
+        bool capriTimerReady = _capriTimer != null && capriReady;
+        bool ownerReady = _ownerId > 0;
+        int monitorCount = 0;
+        string monitorError = "";
+        try { monitorCount = System.Windows.Forms.Screen.AllScreens.Length; }
+        catch (Exception ex) { monitorError = ex.Message; }
+
+        StringBuilder text = new StringBuilder();
+        text.Append("ПРОВЕРКА КОМПОНЕНТОВ\n");
+        text.Append(HealthLine("Telegram worker", telegramWorker, telegramWorker ? "поток активен" : "поток остановлен"));
+        text.Append(HealthLine("Telegram API", telegramWorker && telegramContact,
+            !telegramWorker ? "бот не запущен" : (telegramContact ? "последний ответ получен менее минуты назад" : (_lastTelegramContact == DateTime.MinValue ? "ожидается первый ответ API" : "нет успешного ответа больше минуты"))));
+        text.Append(HealthLine("Владелец", ownerReady, ownerReady ? "аккаунт привязан" : "аккаунт ещё не привязан"));
+        text.Append(HealthLine("Capri mod", capriReady, capriReady ? "экземпляр мода доступен" : "экземпляр мода недоступен"));
+        text.Append(HealthLine("Capri timer", capriTimerReady, capriTimerReady ? "цикл интеграции активен" : "таймер интеграции не создан"));
+        text.Append(HealthLine("Chat.Replied", _chatEventSubscribed, _chatEventSubscribed ? "обработчик ответов подключён" : "обработчик не подключён"));
+        text.Append(HealthLine("Экраны Windows", monitorCount > 0,
+            monitorError.Length > 0 ? monitorError : monitorCount.ToString(CultureInfo.InvariantCulture) + " обнаружено"));
+        text.Append(HealthLine("Последние ошибки", _lastError.Length == 0, _lastError.Length == 0 ? "не зарегистрированы" : _lastError));
+        text.Append("\nСостояние: ");
+        text.Append(telegramWorker && telegramContact && ownerReady && capriReady && capriTimerReady && _chatEventSubscribed && monitorCount > 0 && _lastError.Length == 0
+            ? "всё выглядит исправным"
+            : "есть пункты, требующие внимания");
+        return text.ToString();
+    }
+
+    private string BuildDiagnosticsReport()
+    {
+        int incoming;
+        int outgoing;
+        string activeKind;
+        double activeSeconds;
+        lock (_gate)
+        {
+            incoming = _incoming.Count;
+            outgoing = _outgoing.Count;
+            activeKind = _active == null ? "нет" : _active.Kind;
+            activeSeconds = _active == null ? 0 : Math.Max(0, (DateTime.UtcNow - _activeStarted).TotalSeconds);
+        }
+
+        StringBuilder text = new StringBuilder();
+        text.Append("CAPRI TELEGRAM BOT — ДИАГНОСТИКА\n");
+        text.Append("Время: ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append("\n");
+        text.Append("ОС: ").Append(Environment.OSVersion.VersionString).Append("\n");
+        text.Append(".NET: ").Append(Environment.Version.ToString()).Append("\n");
+        text.Append("Состояние worker: ").Append(_botRunning ? "running" : "stopped").Append("\n");
+        text.Append("Статус: ").Append(_status).Append("\n");
+        text.Append("Bot generation: ").Append(Interlocked.CompareExchange(ref _generation, 0, 0).ToString(CultureInfo.InvariantCulture)).Append("\n");
+        text.Append("Update offset: ").Append(_nextUpdateOffset.ToString(CultureInfo.InvariantCulture)).Append("\n");
+        text.Append("Владелец Telegram ID: ").Append(_ownerId > 0 ? _ownerId.ToString(CultureInfo.InvariantCulture) : "не задан").Append("\n");
+        text.Append("Username: ").Append(_botUsername.Length > 0 ? "@" + _botUsername : "неизвестен").Append("\n");
+        text.Append("Мод Capri: ").Append(_capri != null && !_stopping ? "загружен" : "не активен").Append("\n");
+        text.Append("Таймер Capri: ").Append(_capriTimer != null ? "создан" : "отсутствует").Append("\n");
+        text.Append("Chat.Replied: ").Append(_chatEventSubscribed ? "subscribed" : "not subscribed").Append("\n");
+        text.Append("Capri Busy snapshot: ").Append(_capriBusySnapshot ? "true" : "false").Append("\n");
+        text.Append("Активный запрос: ").Append(activeKind);
+        if (activeKind != "нет") text.Append(" (").Append(activeSeconds.ToString("0", CultureInfo.InvariantCulture)).Append(" сек.)");
+        text.Append("\nОчередь входящих: ").Append(incoming.ToString(CultureInfo.InvariantCulture)).Append("\n");
+        text.Append("Очередь исходящих: ").Append(outgoing.ToString(CultureInfo.InvariantCulture)).Append("\n");
+        text.Append("Bot worker запущен: ").Append(_botStartedAt == DateTime.MinValue ? "неизвестно" : _botStartedAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append("\n");
+        text.Append("Последний успешный ответ Telegram API: ").Append(_lastTelegramContact == DateTime.MinValue ? "нет" : _lastTelegramContact.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append("\n");
+        text.Append(GetMonitorInventory(true));
+        text.Append("\nПоследняя ошибка: ").Append(_lastError.Length > 0 ? _lastError : "нет");
+
+        string[] logs;
+        lock (_gate) logs = _recentLogs.ToArray();
+        if (logs.Length > 0)
+        {
+            text.Append("\n\nПоследние события:");
+            int start = Math.Max(0, logs.Length - 6);
+            for (int i = start; i < logs.Length; i++) text.Append("\n• ").Append(logs[i]);
+        }
+        return text.ToString();
+    }
+
+    private static string HealthLine(string name, bool ok, string detail)
+    {
+        return (ok ? "✅ " : "⚠️ ") + name + ": " + detail + "\n";
+    }
+
+    private static string GetMonitorInventory(bool includeBounds)
+    {
+        try
+        {
+            System.Windows.Forms.Screen[] screens = System.Windows.Forms.Screen.AllScreens;
+            if (screens == null || screens.Length == 0) return "Мониторы: Windows не обнаружила экранов.";
+            StringBuilder result = new StringBuilder();
+            result.Append("Мониторы: ").Append(screens.Length.ToString(CultureInfo.InvariantCulture));
+            if (includeBounds)
+            {
+                for (int i = 0; i < screens.Length; i++)
+                {
+                    Rectangle bounds = screens[i].Bounds;
+                    result.Append("\n  ").Append((i + 1).ToString(CultureInfo.InvariantCulture)).Append(includeBounds && screens[i].Primary ? " (основной): " : ": ");
+                    result.Append(bounds.Width.ToString(CultureInfo.InvariantCulture)).Append("×").Append(bounds.Height.ToString(CultureInfo.InvariantCulture));
+                    result.Append(" px, позиция ").Append(bounds.X.ToString(CultureInfo.InvariantCulture)).Append(", ").Append(bounds.Y.ToString(CultureInfo.InvariantCulture));
+                }
+            }
+            return result.ToString();
+        }
+        catch (Exception ex)
+        {
+            return "Мониторы: ошибка чтения конфигурации дисплеев — " + ex.Message;
+        }
+    }
+
+    private string HelpText()
+    {
+        return "Команды:\n/ping — короткая проверка ответа бота\n/status — сводное состояние бота и Capri\n/connection — подробности соединения Telegram ↔ Capri\n/health — проверка компонентов и предупреждения\n/diagnostics — техническая диагностика и последние события\n/screenshot — единый снимок всех подключённых экранов\n/logs — последние события\n/unlink — отвязать Telegram\n/stop — остановить бота\n/restart — перезапустить бота\n/help — эта справка\n\nОбычный текст отправляется в обычный чат Capri. Фото, документы и аудио из Telegram пока не передаются в чат Capri.";
+    }
+
+    private static string CommandName(string text)
+    {
+        if (String.IsNullOrWhiteSpace(text) || !text.TrimStart().StartsWith("/", StringComparison.Ordinal)) return "";
+        string first = text.Trim().Split(new char[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0];
+        int at = first.IndexOf('@');
+        if (at >= 0) first = first.Substring(0, at);
+        return first.TrimStart('/').ToLowerInvariant();
+    }
+
+    // ---------------------------------------------------------------------
+    // Capri chat queue and replies
+    // ---------------------------------------------------------------------
+
+    private void Tick()
+    {
+        if (_capri == null || _stopping) return;
+
+        try
+        {
+            FlushDeferredLogs();
+            bool busy = _capri.Chat.Busy;
+            _capriBusySnapshot = busy;
+            string lastReply = _capri.Chat.LastReply == null ? "" : _capri.Chat.LastReply;
+            IncomingRequest next = null;
+            string finishedReply = null;
+            long finishedChat = 0;
+            bool failedTimeout = false;
+
+            lock (_gate)
+            {
+                if (_active != null)
+                {
+                    DateTime now = DateTime.UtcNow;
+                    if (busy)
+                    {
+                        _sawBusy = true;
+                        _lastActivity = now;
+                    }
+                    if (!String.IsNullOrWhiteSpace(lastReply) && lastReply != _activeBaseline && lastReply != _latestReply)
+                    {
+                        _latestReply = lastReply;
+                        _replyObserved = true;
+                        _lastActivity = now;
+                    }
+                    if (_replyObserved && !busy && (now - _lastActivity).TotalSeconds >= 0.9)
+                    {
+                        finishedReply = _latestReply;
+                        finishedChat = _active.ChatId;
+                        _active = null;
+                    }
+                    else if (!_sawBusy && !_replyObserved && (now - _activeStarted).TotalSeconds >= 15)
+                    {
+                        finishedReply = "Capri не начала обработку за 15 секунд. Проверь, не занята ли она и доступен ли её мозг.";
+                        finishedChat = _active.ChatId;
+                        _active = null;
+                        failedTimeout = true;
+                    }
+                    else if ((now - _activeStarted).TotalSeconds >= 180)
+                    {
+                        finishedReply = "Истекло время ожидания ответа Capri (180 секунд).";
+                        finishedChat = _active.ChatId;
+                        _active = null;
+                        failedTimeout = true;
+                    }
+                }
+
+                if (_active == null && !busy && _incoming.Count > 0)
+                    next = _incoming.Dequeue();
+            }
+
+            if (finishedChat > 0 && !String.IsNullOrWhiteSpace(finishedReply))
+                EnqueueText(finishedChat, failedTimeout ? "Ошибка: " + finishedReply : finishedReply);
+
+            if (next == null) return;
+            if (next.Kind == "screenshot")
+            {
+                CaptureAndQueue(next.ChatId);
+                return;
+            }
+
+            if (next.Text.Length > MaxRequestChars)
+            {
+                EnqueueText(next.ChatId, "Сообщение слишком длинное для API Capri (лимит 4000 символов).");
+                return;
+            }
+
+            lock (_gate)
+            {
+                _active = next;
+                _activeBaseline = lastReply;
+                _latestReply = lastReply;
+                _replyObserved = false;
+                _sawBusy = false;
+                _activeStarted = DateTime.UtcNow;
+                _lastActivity = _activeStarted;
+            }
+
+            try { _capri.Chat.Send(next.Text); }
+            catch (Exception ex)
+            {
+                lock (_gate) _active = null;
+                EnqueueText(next.ChatId, "Capri не приняла сообщение: " + ex.Message);
+                AddLog("Chat.Send failed: " + ex.Message);
+            }
+        }
+        catch (Exception ex)
+        {
+            AddLog("Capri timer failed: " + ex.Message);
+            SetStatus("Ошибка интеграции с Capri", ex.Message);
+        }
+    }
+
+    private void OnChatReplied(CapriMessage message)
+    {
+        if (message == null || !String.Equals(message.Source, "reply", StringComparison.OrdinalIgnoreCase)) return;
+        string text = message.Text == null ? "" : message.Text.Trim();
+        if (text.Length == 0) return;
+        lock (_gate)
+        {
+            if (_active == null) return;
+            _latestReply = text;
+            _replyObserved = true;
+            _lastActivity = DateTime.UtcNow;
+        }
+    }
+
+    private void CaptureAndQueue(long chatId)
+    {
+        try
+        {
+            System.Windows.Forms.Screen[] screens = System.Windows.Forms.Screen.AllScreens;
+            if (screens == null || screens.Length == 0)
+                throw new Exception("Windows не обнаружила подключённых экранов.");
+
+            Rectangle virtualBounds = screens[0].Bounds;
+            for (int i = 1; i < screens.Length; i++)
+                virtualBounds = Rectangle.Union(virtualBounds, screens[i].Bounds);
+
+            if (virtualBounds.Width <= 0 || virtualBounds.Height <= 0)
+                throw new Exception("Windows вернула некорректную область рабочего стола.");
+            long pixelCount = (long)virtualBounds.Width * (long)virtualBounds.Height;
+            if (pixelCount > MaxDesktopPixels)
+                throw new Exception("Общая область всех экранов слишком велика для безопасного захвата (" +
+                    virtualBounds.Width.ToString(CultureInfo.InvariantCulture) + "×" +
+                    virtualBounds.Height.ToString(CultureInfo.InvariantCulture) + ").");
+
+            byte[] data;
+            int imageWidth;
+            int imageHeight;
+            using (Bitmap canvas = new Bitmap(virtualBounds.Width, virtualBounds.Height, PixelFormat.Format24bppRgb))
+            {
+                using (Graphics graphics = Graphics.FromImage(canvas))
+                {
+                    graphics.Clear(Color.Black);
+                    for (int i = 0; i < screens.Length; i++)
+                    {
+                        Rectangle monitor = screens[i].Bounds;
+                        graphics.CopyFromScreen(
+                            monitor.Left,
+                            monitor.Top,
+                            monitor.Left - virtualBounds.Left,
+                            monitor.Top - virtualBounds.Top,
+                            monitor.Size,
+                            CopyPixelOperation.SourceCopy);
+                    }
+                }
+                data = EncodeJpegWithinTelegramDocumentLimit(canvas, out imageWidth, out imageHeight);
+            }
+
+            string caption = BuildAllScreensCaption(screens, virtualBounds, imageWidth, imageHeight);
+            bool validTelegramPhoto = data.Length <= 10L * 1024L * 1024L &&
+                ((long)imageWidth + (long)imageHeight) <= 10000L &&
+                Math.Max(imageWidth, imageHeight) <= 20L * Math.Min(imageWidth, imageHeight);
+
+            if (validTelegramPhoto)
+                EnqueuePhoto(chatId, data, caption);
+            else
+                EnqueueDocument(chatId, data, caption);
+
+            AddLog("Captured all displays: " + screens.Length.ToString(CultureInfo.InvariantCulture) +
+                " monitor(s), " + imageWidth.ToString(CultureInfo.InvariantCulture) + "x" +
+                imageHeight.ToString(CultureInfo.InvariantCulture) + ", " +
+                (validTelegramPhoto ? "photo" : "document") + " upload.");
+        }
+        catch (Exception ex)
+        {
+            EnqueueText(chatId, "Не удалось получить скриншот всех экранов: " + ex.Message);
+            AddLog("All-screen screenshot failed: " + ex.Message);
+        }
+    }
+
+    private static byte[] EncodeJpegWithinTelegramDocumentLimit(Bitmap source, out int finalWidth, out int finalHeight)
+    {
+        Bitmap scaled = null;
+        Bitmap current = source;
+        int width = source.Width;
+        int height = source.Height;
+        try
+        {
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                byte[] data;
+                using (MemoryStream stream = new MemoryStream())
+                {
+                    current.Save(stream, ImageFormat.Jpeg);
+                    data = stream.ToArray();
+                }
+                if (data.Length <= MaxTelegramDocumentBytes)
+                {
+                    finalWidth = current.Width;
+                    finalHeight = current.Height;
+                    return data;
+                }
+
+                width = Math.Max(1, (int)(width * 0.8));
+                height = Math.Max(1, (int)(height * 0.8));
+                Bitmap next = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+                using (Graphics graphics = Graphics.FromImage(next))
+                {
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    graphics.DrawImage(source, new Rectangle(0, 0, width, height));
+                }
+                if (scaled != null) scaled.Dispose();
+                scaled = next;
+                current = scaled;
+            }
+        }
+        finally
+        {
+            if (scaled != null) scaled.Dispose();
+        }
+        throw new Exception("Скриншот всех экранов не удалось сжать до лимита Telegram для файлов (48 МБ).");
+    }
+
+    private static string BuildAllScreensCaption(System.Windows.Forms.Screen[] screens, Rectangle virtualBounds, int imageWidth, int imageHeight)
+    {
+        StringBuilder caption = new StringBuilder();
+        caption.Append("Все экраны: ");
+        caption.Append(screens.Length.ToString(CultureInfo.InvariantCulture));
+        caption.Append(" монитор(ов). Рабочая область: ");
+        caption.Append(virtualBounds.Width.ToString(CultureInfo.InvariantCulture));
+        caption.Append("×");
+        caption.Append(virtualBounds.Height.ToString(CultureInfo.InvariantCulture));
+        caption.Append(" px. Изображение: ");
+        caption.Append(imageWidth.ToString(CultureInfo.InvariantCulture));
+        caption.Append("×");
+        caption.Append(imageHeight.ToString(CultureInfo.InvariantCulture));
+        caption.Append(" px.");
+        return caption.ToString();
+    }
+
+    // ---------------------------------------------------------------------
+    // Telegram outbound queue and API
+    // ---------------------------------------------------------------------
+
+    private void EnqueueText(long chatId, string text)
+    {
+        if (chatId <= 0 || String.IsNullOrEmpty(text)) return;
+        List<string> parts = SplitText(text, MaxReplyChars);
+        lock (_gate)
+        {
+            for (int i = 0; i < parts.Count; i++)
+            {
+                if (_outgoing.Count >= MaxOutgoing) break;
+                _outgoing.Enqueue(new OutgoingMessage(chatId, parts[i], null, "", false));
+            }
+        }
+        WakeBot();
+    }
+
+    private void EnqueuePhoto(long chatId, byte[] photo, string caption)
+    {
+        EnqueueImage(chatId, photo, caption, false);
+    }
+
+    private void EnqueueDocument(long chatId, byte[] document, string caption)
+    {
+        EnqueueImage(chatId, document, caption, true);
+    }
+
+    private void EnqueueImage(long chatId, byte[] data, string caption, bool asDocument)
+    {
+        bool queueFull;
+        lock (_gate)
+        {
+            queueFull = _outgoing.Count >= MaxOutgoing;
+            if (!queueFull) _outgoing.Enqueue(new OutgoingMessage(chatId, "", data, caption, asDocument));
+        }
+        if (queueFull)
+        {
+            EnqueueText(chatId, "Не удалось поставить скриншот в очередь Telegram: очередь исходящих сообщений заполнена.");
+            return;
+        }
+        WakeBot();
+    }
+
+    private void WakeBot()
+    {
+        _wake.Set();
+        lock (_pollGate)
+        {
+            try { if (_pollRequest != null) _pollRequest.Abort(); } catch { }
+        }
+    }
+
+    private void DrainOutgoing()
+    {
+        while (_botRunning && !_stopping)
+        {
+            OutgoingMessage item = null;
+            lock (_gate)
+            {
+                if (_outgoing.Count > 0) item = _outgoing.Dequeue();
+            }
+            if (item == null) return;
+            try
+            {
+                if (item.Photo != null)
+                {
+                    if (item.SendAsDocument) TelegramSendDocument(_token, item.ChatId, item.Photo, item.Caption);
+                    else TelegramSendPhoto(_token, item.ChatId, item.Photo, item.Caption);
+                }
+                else SendMessageNow(item.ChatId, item.Text);
+            }
+            catch (Exception ex)
+            {
+                item.Attempts++;
+                AddLog("Telegram send failed: " + ex.Message);
+                if (item.Attempts < 3)
+                {
+                    lock (_gate) _outgoing.Enqueue(item);
+                    SetStatus("Не удалось отправить ответ · повторяю", ex.Message);
+                    _wake.WaitOne(1500 * item.Attempts);
+                    continue;
+                }
+                SetStatus("Telegram не принял сообщение", ex.Message);
+            }
+        }
+    }
+
+    private void SendChatAction(long chatId, string action)
+    {
+        if (!_botRunning) return;
+        try { TelegramPostJson("sendChatAction", "{\"chat_id\":" + chatId.ToString(CultureInfo.InvariantCulture) + ",\"action\":" + JsonQuote(action) + "}", _token, 8000); }
+        catch (Exception ex) { AddLog("sendChatAction failed: " + ex.Message); }
+    }
+
+    private void SendMessageNow(long chatId, string text)
+    {
+        if (chatId <= 0 || String.IsNullOrEmpty(text)) return;
+        List<string> parts = SplitText(text, MaxReplyChars);
+        for (int i = 0; i < parts.Count; i++)
+        {
+            string body = "{\"chat_id\":" + chatId.ToString(CultureInfo.InvariantCulture) + ",\"text\":" + JsonQuote(parts[i]) + ",\"disable_web_page_preview\":true}";
+            TelegramPostJson("sendMessage", body, _token, 15000);
+        }
+    }
+
+    private static List<string> SplitText(string text, int limit)
+    {
+        List<string> parts = new List<string>();
+        string remaining = text == null ? "" : text;
+        while (remaining.Length > limit)
+        {
+            int cut = remaining.LastIndexOf('\n', limit);
+            if (cut < limit / 2) cut = limit;
+            parts.Add(remaining.Substring(0, cut));
+            remaining = remaining.Substring(cut).TrimStart('\r', '\n');
+        }
+        if (remaining.Length > 0) parts.Add(remaining);
+        return parts;
+    }
+
+    private static void TelegramSendPhoto(string token, long chatId, byte[] photo, string caption)
+    {
+        string boundary = "----CapriTelegram" + Guid.NewGuid().ToString("N");
+        using (MemoryStream body = new MemoryStream())
+        {
+            WriteAscii(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chatId.ToString(CultureInfo.InvariantCulture) + "\r\n");
+            if (!String.IsNullOrEmpty(caption))
+                WriteAscii(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n" + caption + "\r\n");
+            WriteAscii(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"capri-screen.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n");
+            body.Write(photo, 0, photo.Length);
+            WriteAscii(body, "\r\n--" + boundary + "--\r\n");
+
+            byte[] bytes = body.ToArray();
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create("https://api.telegram.org/bot" + token + "/sendPhoto");
+            request.Method = "POST";
+            request.ContentType = "multipart/form-data; boundary=" + boundary;
+            request.ContentLength = bytes.Length;
+            request.Timeout = 30000;
+            request.ReadWriteTimeout = 30000;
+            using (Stream stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
+            string response = ReadResponse(request);
+            EnsureTelegramOk(ParseRoot(response));
+        }
+    }
+
+    private static void TelegramSendDocument(string token, long chatId, byte[] document, string caption)
+    {
+        if (document == null || document.Length == 0) throw new Exception("Пустой файл скриншота.");
+        if (document.LongLength > 50L * 1024L * 1024L) throw new Exception("Файл скриншота превышает лимит Telegram 50 МБ.");
+
+        string boundary = "----CapriTelegram" + Guid.NewGuid().ToString("N");
+        using (MemoryStream body = new MemoryStream())
+        {
+            WriteAscii(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + chatId.ToString(CultureInfo.InvariantCulture) + "\r\n");
+            if (!String.IsNullOrEmpty(caption))
+                WriteAscii(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n" + caption + "\r\n");
+            WriteAscii(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"document\"; filename=\"capri-all-screens.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n");
+            body.Write(document, 0, document.Length);
+            WriteAscii(body, "\r\n--" + boundary + "--\r\n");
+
+            byte[] bytes = body.ToArray();
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create("https://api.telegram.org/bot" + token + "/sendDocument");
+            request.Method = "POST";
+            request.ContentType = "multipart/form-data; boundary=" + boundary;
+            request.ContentLength = bytes.Length;
+            request.Timeout = 90000;
+            request.ReadWriteTimeout = 90000;
+            using (Stream stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
+            string response = ReadResponse(request);
+            EnsureTelegramOk(ParseRoot(response));
+        }
+    }
+
+    private static void WriteAscii(Stream stream, string text)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        stream.Write(bytes, 0, bytes.Length);
+    }
+
+    private static Dictionary<string, object> TelegramGetMe(string token)
+    {
+        string response = TelegramGet(token, "getMe", "", 15000);
+        Dictionary<string, object> root = ParseRoot(response);
+        EnsureTelegramOk(root);
+        return GetDictionary(root, "result");
+    }
+
+    private static string TelegramGet(string token, string method, string query, int timeout)
+    {
+        HttpWebRequest request = CreateRequestForToken(token, method, query, "GET", null, timeout);
+        return ReadResponse(request);
+    }
+
+    private static void TelegramPostJson(string method, string json, string token, int timeout)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+        HttpWebRequest request = CreateRequestForToken(token, method, "", "POST", bytes, timeout, "application/json; charset=utf-8");
+        string response = ReadResponse(request);
+        EnsureTelegramOk(ParseRoot(response));
+    }
+
+    private static HttpWebRequest CreateRequestForToken(string token, string method, string query, string verb, byte[] body, int timeout, string contentType)
+    {
+        if (String.IsNullOrEmpty(token)) throw new Exception("Токен Telegram не задан.");
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        HttpWebRequest request = (HttpWebRequest)WebRequest.Create("https://api.telegram.org/bot" + token + "/" + method + (query ?? ""));
+        request.Method = verb;
+        request.Timeout = timeout;
+        request.ReadWriteTimeout = timeout;
+        request.UserAgent = "CapriTelegramBot/2.0";
+        if (contentType != null) request.ContentType = contentType;
+        if (body != null)
+        {
+            request.ContentLength = body.Length;
+            using (Stream stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
+        }
+        return request;
+    }
+
+    private static HttpWebRequest CreateRequestForToken(string token, string method, string query, string verb, byte[] body, int timeout)
+    {
+        return CreateRequestForToken(token, method, query, verb, body, timeout, null);
+    }
+
+    private static string ReadResponse(HttpWebRequest request)
+    {
+        using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+        using (Stream stream = response.GetResponseStream())
+        using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+            return reader.ReadToEnd();
+    }
+
+    private static Dictionary<string, object> ParseRoot(string json)
+    {
+        object parsed = new MiniJson(json).Parse();
+        Dictionary<string, object> root = parsed as Dictionary<string, object>;
+        if (root == null) throw new Exception("Telegram вернул некорректный JSON.");
+        return root;
+    }
+
+    private static void EnsureTelegramOk(Dictionary<string, object> root)
+    {
+        if (GetBool(root, "ok", false)) return;
+        string description = GetString(root, "description");
+        long code = GetLong(root, "error_code", 0);
+        throw new Exception("Telegram API " + code.ToString(CultureInfo.InvariantCulture) + ": " + (description.Length == 0 ? "unknown error" : description));
+    }
+
+    private static string WebError(WebException ex)
+    {
+        if (ex == null) return "Неизвестная ошибка сети.";
+        try
+        {
+            if (ex.Response != null)
+            {
+                using (Stream stream = ex.Response.GetResponseStream())
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    string body = reader.ReadToEnd();
+                    if (body.Length > 300) body = body.Substring(0, 300);
+                    return body.Length > 0 ? body : ex.Message;
+                }
+            }
+        }
+        catch { }
+        return ex.Message;
+    }
+
+    private static string JsonQuote(string value)
+    {
+        StringBuilder output = new StringBuilder();
+        output.Append('"');
+        string text = value ?? "";
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '"') output.Append("\\\"");
+            else if (c == '\\') output.Append("\\\\");
+            else if (c == '\b') output.Append("\\b");
+            else if (c == '\f') output.Append("\\f");
+            else if (c == '\n') output.Append("\\n");
+            else if (c == '\r') output.Append("\\r");
+            else if (c == '\t') output.Append("\\t");
+            else if (c < 32) output.Append("\\u" + ((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            else output.Append(c);
+        }
+        output.Append('"');
+        return output.ToString();
+    }
+
+    private static Dictionary<string, object> AsDictionary(object value)
+    {
+        return value as Dictionary<string, object>;
+    }
+
+    private static Dictionary<string, object> GetDictionary(Dictionary<string, object> source, string key)
+    {
+        if (source == null) return null;
+        object value;
+        return source.TryGetValue(key, out value) ? value as Dictionary<string, object> : null;
+    }
+
+    private static List<object> GetList(Dictionary<string, object> source, string key)
+    {
+        if (source == null) return null;
+        object value;
+        return source.TryGetValue(key, out value) ? value as List<object> : null;
+    }
+
+    private static string GetString(Dictionary<string, object> source, string key)
+    {
+        if (source == null) return "";
+        object value;
+        if (!source.TryGetValue(key, out value) || value == null) return "";
+        return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+    }
+
+    private static long GetLong(Dictionary<string, object> source, string key, long fallback)
+    {
+        if (source == null) return fallback;
+        object value;
+        if (!source.TryGetValue(key, out value) || value == null) return fallback;
+        try { return Convert.ToInt64(value, CultureInfo.InvariantCulture); }
+        catch { return fallback; }
+    }
+
+    private static bool GetBool(Dictionary<string, object> source, string key, bool fallback)
+    {
+        if (source == null) return fallback;
+        object value;
+        if (!source.TryGetValue(key, out value) || value == null) return fallback;
+        if (value is bool) return (bool)value;
+        bool parsed;
+        return Boolean.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), out parsed) ? parsed : fallback;
+    }
+
+    // ---------------------------------------------------------------------
+    // Status and diagnostics
+    // ---------------------------------------------------------------------
+
+    private void SetStatus(string status, string error)
+    {
+        _status = status ?? "";
+        _lastError = error == null ? "" : error;
+        if (_token.Length > 0) _lastError = _lastError.Replace(_token, "[token hidden]");
+        if (_lastError.Length > 300) _lastError = _lastError.Substring(0, 300);
+        AddLog("Status: " + _status + (_lastError.Length > 0 ? " · " + _lastError : ""));
+    }
+
+    private void AddLog(string line)
+    {
+        string safe = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + " " + (line ?? "");
+        if (_token.Length > 0) safe = safe.Replace(_token, "[token hidden]");
+        if (safe.Length > 350) safe = safe.Substring(0, 350);
+        lock (_gate)
+        {
+            _recentLogs.Enqueue(safe);
+            while (_recentLogs.Count > 20) _recentLogs.Dequeue();
+            _deferredLogs.Enqueue(safe);
+            while (_deferredLogs.Count > 30) _deferredLogs.Dequeue();
+        }
+    }
+
+    private void FlushDeferredLogs()
+    {
+        if (_capri == null) return;
+        while (true)
+        {
+            string line = null;
+            lock (_gate)
+            {
+                if (_deferredLogs.Count > 0) line = _deferredLogs.Dequeue();
+            }
+            if (line == null) break;
+            try { _capri.Log(line); } catch { break; }
+        }
+    }
+
+    private static string MakePairingCode()
+    {
+        byte[] bytes = new byte[4];
+        using (RNGCryptoServiceProvider random = new RNGCryptoServiceProvider()) random.GetBytes(bytes);
+        uint value = BitConverter.ToUInt32(bytes, 0) % 100000000U;
+        return value.ToString("D8", CultureInfo.InvariantCulture);
+    }
+
+    // ---------------------------------------------------------------------
+    // Small JSON parser: keeps the code mod independent of extra assemblies.
+    // ---------------------------------------------------------------------
+
+    private sealed class MiniJson
+    {
+        private readonly string _text;
+        private int _index;
+
+        public MiniJson(string text)
+        {
+            _text = text ?? "";
+        }
+
+        public object Parse()
+        {
+            SkipWhite();
+            object value = ReadValue();
+            SkipWhite();
+            if (_index != _text.Length) throw new Exception("Unexpected data after JSON value.");
+            return value;
+        }
+
+        private object ReadValue()
+        {
+            SkipWhite();
+            if (_index >= _text.Length) throw new Exception("Unexpected end of JSON.");
+            char c = _text[_index];
+            if (c == '{') return ReadObject();
+            if (c == '[') return ReadArray();
+            if (c == '"') return ReadString();
+            if (c == 't') { ReadLiteral("true"); return true; }
+            if (c == 'f') { ReadLiteral("false"); return false; }
+            if (c == 'n') { ReadLiteral("null"); return null; }
+            return ReadNumber();
+        }
+
+        private Dictionary<string, object> ReadObject()
+        {
+            Dictionary<string, object> result = new Dictionary<string, object>(StringComparer.Ordinal);
+            _index++;
+            SkipWhite();
+            if (Take('}')) return result;
+            while (true)
+            {
+                SkipWhite();
+                if (_index >= _text.Length || _text[_index] != '"') throw new Exception("Expected a JSON object key.");
+                string key = ReadString();
+                SkipWhite();
+                Expect(':');
+                result[key] = ReadValue();
+                SkipWhite();
+                if (Take('}')) break;
+                Expect(',');
+            }
+            return result;
+        }
+
+        private List<object> ReadArray()
+        {
+            List<object> result = new List<object>();
+            _index++;
+            SkipWhite();
+            if (Take(']')) return result;
+            while (true)
+            {
+                result.Add(ReadValue());
+                SkipWhite();
+                if (Take(']')) break;
+                Expect(',');
+            }
+            return result;
+        }
+
+        private string ReadString()
+        {
+            Expect('"');
+            StringBuilder result = new StringBuilder();
+            while (_index < _text.Length)
+            {
+                char c = _text[_index++];
+                if (c == '"') return result.ToString();
+                if (c != '\\') { result.Append(c); continue; }
+                if (_index >= _text.Length) throw new Exception("Bad JSON escape.");
+                char escape = _text[_index++];
+                if (escape == '"' || escape == '\\' || escape == '/') result.Append(escape);
+                else if (escape == 'b') result.Append('\b');
+                else if (escape == 'f') result.Append('\f');
+                else if (escape == 'n') result.Append('\n');
+                else if (escape == 'r') result.Append('\r');
+                else if (escape == 't') result.Append('\t');
+                else if (escape == 'u')
+                {
+                    if (_index + 4 > _text.Length) throw new Exception("Bad JSON unicode escape.");
+                    string hex = _text.Substring(_index, 4);
+                    result.Append((char)Int32.Parse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+                    _index += 4;
+                }
+                else throw new Exception("Unknown JSON escape.");
+            }
+            throw new Exception("Unterminated JSON string.");
+        }
+
+        private object ReadNumber()
+        {
+            int start = _index;
+            if (_index < _text.Length && _text[_index] == '-') _index++;
+            while (_index < _text.Length && Char.IsDigit(_text[_index])) _index++;
+            if (_index < _text.Length && _text[_index] == '.')
+            {
+                _index++;
+                while (_index < _text.Length && Char.IsDigit(_text[_index])) _index++;
+            }
+            if (_index < _text.Length && (_text[_index] == 'e' || _text[_index] == 'E'))
+            {
+                _index++;
+                if (_index < _text.Length && (_text[_index] == '+' || _text[_index] == '-')) _index++;
+                while (_index < _text.Length && Char.IsDigit(_text[_index])) _index++;
+            }
+            if (start == _index) throw new Exception("Bad JSON value.");
+            string number = _text.Substring(start, _index - start);
+            long whole;
+            if (Int64.TryParse(number, NumberStyles.Integer, CultureInfo.InvariantCulture, out whole)) return whole;
+            double fraction;
+            if (Double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out fraction)) return fraction;
+            throw new Exception("Bad JSON number.");
+        }
+
+        private void ReadLiteral(string word)
+        {
+            if (_index + word.Length > _text.Length || String.CompareOrdinal(_text, _index, word, 0, word.Length) != 0)
+                throw new Exception("Bad JSON literal.");
+            _index += word.Length;
+        }
+
+        private void SkipWhite()
+        {
+            while (_index < _text.Length && Char.IsWhiteSpace(_text[_index])) _index++;
+        }
+
+        private bool Take(char c)
+        {
+            if (_index < _text.Length && _text[_index] == c) { _index++; return true; }
+            return false;
+        }
+
+        private void Expect(char c)
+        {
+            if (!Take(c)) throw new Exception("Expected '" + c + "' in JSON.");
+        }
+    }
+
+    private sealed class IncomingRequest
+    {
+        public readonly long ChatId;
+        public readonly string Kind;
+        public readonly string Text;
+        public IncomingRequest(long chatId, string kind, string text)
+        {
+            ChatId = chatId;
+            Kind = kind;
+            Text = text ?? "";
+        }
+    }
+
+    private sealed class OutgoingMessage
+    {
+        public readonly long ChatId;
+        public readonly string Text;
+        public readonly byte[] Photo;
+        public readonly string Caption;
+        public readonly bool SendAsDocument;
+        public int Attempts;
+        public OutgoingMessage(long chatId, string text, byte[] photo, string caption, bool sendAsDocument)
+        {
+            ChatId = chatId;
+            Text = text ?? "";
+            Photo = photo;
+            Caption = caption ?? "";
+            SendAsDocument = sendAsDocument;
+        }
+    }
+}
