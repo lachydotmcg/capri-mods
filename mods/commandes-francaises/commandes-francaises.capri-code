@@ -1,0 +1,260 @@
+// capri-mod: 1
+// id: commandes-francaises
+// name: Commandes françaises
+// version: 2.0.2
+// author: edmondmrvn
+// description: Toutes les commandes directes de Capri en français: applis, fenêtres, musique, web, elle-même, PC.
+// permissions: chat
+// requires: api 3
+
+using System;
+using System.Text.RegularExpressions;
+using CapriDesktop;
+
+public class CommandesFrancaises : ICapriMod
+{
+    private ICapriHost capri;
+
+    public void Start(ICapriHost host)
+    {
+        capri = host;
+        capri.Chat.Sending += OnSending;
+        capri.Log("Commandes françaises v2 en ligne.");
+    }
+
+    public bool Heard(string words) { return false; }
+    public void Stop() { }
+
+    private void OnSending(CapriMessage message)
+    {
+        string rewritten = Rewrite(message.Text);
+        if (rewritten != null) message.Text = rewritten;
+    }
+
+    // Whole phrases first: French on the left, the exact direct command Capri knows on the right.
+    private static readonly string[,] Exact =
+    {
+        { @"^(viens ici|viens l[àa]|approche|reviens ici)$", "come here" },
+        { @"^([ée]cran suivant|autre [ée]cran|va sur l'autre [ée]cran|passe sur l'autre [ée]cran|change d'[ée]cran)$", "other screen" },
+        { @"^(assieds-toi|assis|assieds toi)$", "sit down" },
+        { @"^(l[èe]ve-toi|debout|rel[èe]ve-toi)$", "stand up" },
+        { @"^(allonge-toi|couche-toi|allonge toi)$", "lie down" },
+        { @"^(redresse-toi|assieds-toi droit)$", "sit up" },
+        { @"^(cache-toi|disparais|deviens invisible)$", "hide" },
+        { @"^(montre-toi|reviens|r[ée]apparais|sors de ta cachette)$", "show yourself" },
+        { @"^(danse|danse avec moi|allez danse)$", "dance" },
+        { @"^(arr[êe]te de danser|stop la danse|plus de danse)$", "stop dancing" },
+        { @"^(fais un glitch|glitch)$", "glitch" },
+        { @"^(souris|fais un sourire)$", "smile" },
+        { @"^(cligne des yeux|cligne)$", "blink" },
+        { @"^(prom[èe]ne-toi|balade-toi|va te promener|marche un peu)$", "walk around" },
+        { @"^(monte sur mon curseur|monte sur ma souris|accroche-toi [àa] mon curseur)$", "ride my cursor" },
+        { @"^(descends de mon curseur|l[âa]che mon curseur|descends de ma souris)$", "hop off" },
+        { @"^(dors|va dormir|bonne nuit|fais une sieste|sieste)$", "go to sleep" },
+        { @"^(r[ée]veille-toi|debout l[àa]-dedans)$", "wake up" },
+        { @"^(mode hologramme|active l'hologramme|deviens un hologramme)$", "hologram mode on" },
+        { @"^(enl[èe]ve l'hologramme|d[ée]sactive l'hologramme|hologramme off)$", "hologram mode off" },
+        { @"^(mode chaos|d[ée]cha[îi]ne le chaos|clone-toi|duplique-toi)$", "chaos mode" },
+        { @"^(arr[êe]te les clones|stop les clones|assez de clones|enl[èe]ve les clones)$", "stop cloning" },
+        { @"^(regarde mon [ée]cran|tu vois mon [ée]cran|qu'est-ce que tu vois|regarde [çc]a)$", "look at my screen" },
+        { @"^(montre les commandes|affiche les commandes|les commandes)$", "show commands" },
+        { @"^(pause|mets en pause|mets la musique en pause)$", "pause" },
+        { @"^(reprends|relance la musique|remets la musique|play)$", "resume" },
+        { @"^(suivant|chanson suivante|skip|passe cette chanson)$", "next song" },
+        { @"^(pr[ée]c[ée]dent|chanson pr[ée]c[ée]dente|retour en arri[èe]re)$", "previous song" },
+        { @"^(coupe le son|muet|mute)$", "mute" },
+        { @"^(remets le son|r[ée]active le son)$", "unmute" },
+        { @"^(plus fort|monte le son|augmente le volume)$", "volume up" },
+        { @"^(moins fort|baisse le son|baisse le volume|plus doucement)$", "volume down" },
+        { @"^(joue ma playlist|lance ma playlist|mets ma playlist)$", "play my playlist" },
+        { @"^(arr[êe]te la playlist|stop la playlist)$", "stop the playlist" },
+        { @"^(playlist al[ée]atoire|mode al[ée]atoire|shuffle)$", "shuffle" },
+        { @"^(enl[èe]ve l'al[ée]atoire|shuffle off)$", "shuffle off" },
+        { @"^(r[ée]p[èe]te cette chanson|r[ée]p[èe]te la chanson)$", "repeat one" },
+        { @"^(r[ée]p[èe]te la playlist|r[ée]p[èe]te tout)$", "repeat all" },
+        { @"^(arr[êe]te la r[ée]p[ée]tition|r[ée]p[ée]tition off)$", "repeat off" },
+        { @"^(enl[èe]ve cette chanson|supprime cette chanson|retire cette chanson)$", "remove song" },
+        { @"^(clip [çc]a|enregistre un clip|fais un clip|sauvegarde [çc]a)$", "clip that" },
+        { @"^(coupe mon micro|muet mon micro|mute mon micro)$", "mute my mic" },
+        { @"^(remets mon micro|r[ée]active mon micro|d[ée]mute mon micro)$", "unmute my mic" },
+        { @"^(rends-moi sourd|coupe mon casque|deafen)$", "deafen me" },
+        { @"^(prends une capture|capture d'[ée]cran|fais une capture|screenshot)$", "take a screenshot" },
+        { @"^(enregistre mon [ée]cran|lance l'enregistrement)$", "record my screen" },
+        { @"^(arr[êe]te l'enregistrement|stop l'enregistrement)$", "stop recording" },
+        { @"^(montre le bureau|affiche le bureau)$", "show desktop" },
+        { @"^(ouvre le gestionnaire des t[âa]ches|gestionnaire des t[âa]ches)$", "open task manager" },
+        { @"^(ouvre le presse-papiers|presse-papiers)$", "open clipboard" },
+        { @"^(ouvre les [ée]mojis|[ée]mojis)$", "open emoji picker" },
+        { @"^(ouvre la game bar|game bar)$", "open game bar" },
+        { @"^(ouvre les param[èe]tres rapides|param[èe]tres rapides)$", "open quick settings" },
+        { @"^(active la loupe|ouvre la loupe)$", "magnifier on" },
+        { @"^(d[ée]sactive la loupe|ferme la loupe)$", "magnifier off" },
+        { @"^(active les sous-titres|sous-titres en direct)$", "live captions on" },
+        { @"^(active le narrateur|narrateur)$", "narrator on" },
+        { @"^(active la dict[ée]e vocale|dict[ée]e vocale)$", "voice typing" },
+        { @"^(mode jeu|active le mode jeu|mode gaming)$", "gaming mode on" },
+        { @"^(d[ée]sactive le mode jeu|enl[èe]ve le mode jeu|mode jeu off)$", "gaming mode off" },
+        { @"^(remets mes ic[ôo]nes|restaure mes ic[ôo]nes|remets les ic[ôo]nes)$", "put my icons back" },
+        { @"^(verrouille mon pc|verrouille l'[ée]cran|verrouille)$", "lock my pc" },
+        { @"^(d[ée]connecte-moi|ferme ma session|d[ée]connexion)$", "sign me out" },
+        { @"^(annule l'extinction|annule l'arr[êe]t|annule le red[ée]marrage)$", "cancel the shutdown" },
+        { @"^(mets mon pc en veille|veille du pc)$", "put my pc to sleep" },
+        { @"^([ée]coute [çc]a|qu'est-ce qu'il vient de dire|qu'est-ce qu'elle vient de dire|qu'est-ce qu'ils disent)$", "listen to this" },
+        { @"^(arr[êe]te de surveiller|stop la surveillance)$", "stop watching" },
+        { @"^(qu'est-ce que tu surveilles|tu surveilles quoi)$", "what are you watching" },
+    };
+
+    private static string Clean(string text)
+    {
+        text = (text ?? "").Replace('\u2019', '\'').Trim();
+        text = Regex.Replace(text, @"\s+", " ");
+        text = Regex.Replace(text, @"^(?:capri[\s,]+)?(?:tu peux\s+|peux-tu\s+|pourrais-tu\s+|stp\s+|s'il te pla[iî]t\s+|sil te plait\s+)?", "", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"[\s,.!?]+$", "");
+        text = Regex.Replace(text, @"\s+(stp|s'il te pla[iî]t|sil te plait|merci|choom)$", "", RegexOptions.IgnoreCase);
+        return text.Trim();
+    }
+
+    private static string Target(string raw)
+    {
+        string target = (raw ?? "").Trim().TrimEnd('.', '!', '?', ' ');
+        target = Regex.Replace(target, @"^(?:la fen[êe]tre (?:de |d')?|l'application |l'appli )", "", RegexOptions.IgnoreCase);
+        target = Regex.Replace(target, @"^(?:le |la |les |l'|un |une |des |mon |ma |mes |ton |ta |tes )", "", RegexOptions.IgnoreCase).Trim();
+        return target;
+    }
+
+    private static bool Blocked(string target)
+    {
+        if (target.Length == 0) return true;
+        if (Regex.IsMatch(target, @"^(yeux|bouche|porte|fen[êe]tre|coeur|cœur|esprit|musique|son|volume|ça|ca|cela|tout|rien)\b", RegexOptions.IgnoreCase)) return true;
+        if (Regex.IsMatch(target, @"\s+(et|puis|ensuite)\s+", RegexOptions.IgnoreCase)) return true;
+        return false;
+    }
+
+    private static string Number(string word)
+    {
+        string w = (word ?? "").ToLowerInvariant();
+        if (w == "un" || w == "une") return "1";
+        if (w == "deux") return "2";
+        if (w == "trois") return "3";
+        if (w == "quatre") return "4";
+        if (w == "cinq") return "5";
+        if (w == "six") return "6";
+        if (w == "sept") return "7";
+        if (w == "huit") return "8";
+        if (w == "neuf") return "9";
+        if (w == "dix") return "10";
+        return w;
+    }
+
+    private static string Rewrite(string said)
+    {
+        if (string.IsNullOrEmpty(said)) return null;
+        string text = Clean(said);
+        if (text.Length == 0) return null;
+        // Negations stay chat: "ne ferme pas Discord", "n'éteins pas mon pc".
+        if (Regex.IsMatch(text, @"\b(ne|n')\s*\w+\s+pas\b", RegexOptions.IgnoreCase)) return null;
+
+        for (int i = 0; i < Exact.GetLength(0); i++)
+            if (Regex.IsMatch(text, Exact[i, 0], RegexOptions.IgnoreCase)) return Exact[i, 1];
+
+        Match m;
+
+        // Her, on a window: "assieds-toi sur Discord", "assieds-toi sur la barre des tâches"
+        m = Regex.Match(text, @"^(?:assieds-toi|assis|allonge-toi) sur (?:la barre des t[âa]ches|la taskbar)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "sit on the taskbar";
+        m = Regex.Match(text, @"^(?:assieds-toi|assis|allonge-toi|monte) sur (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value))) return "sit on " + Target(m.Groups[1].Value);
+
+        // Clones with a count: "fais 5 clones", "fais cinq clones"
+        m = Regex.Match(text, @"^(?:fais|cr[ée]e|invoque) (\d+|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix) clones?(?: de toi)?$", RegexOptions.IgnoreCase);
+        if (m.Success) return "make " + Number(m.Groups[1].Value) + " clones";
+
+        // Clip with a length: "clip les 30 dernières secondes"
+        m = Regex.Match(text, @"^clip (?:les )?(\d+) derni[èe]res secondes$", RegexOptions.IgnoreCase);
+        if (m.Success) return "clip the last " + m.Groups[1].Value + " seconds";
+
+        // Power, with an optional delay: "éteins mon pc", "éteins mon pc dans 30 minutes"
+        m = Regex.Match(text, @"^([ée]teins|arr[êe]te|red[ée]marre|relance) (?:mon |le )?(?:pc|ordinateur)(?: dans (\d+|un|une|deux|trois|quatre|cinq|dix) (minutes?|heures?))?$", RegexOptions.IgnoreCase);
+        if (m.Success)
+        {
+            string verb = Regex.IsMatch(m.Groups[1].Value, @"^(red|rel)", RegexOptions.IgnoreCase) ? "restart" : "shut down";
+            string delay = m.Groups[2].Success ? " in " + Number(m.Groups[2].Value) + (m.Groups[3].Value.StartsWith("h", StringComparison.OrdinalIgnoreCase) ? " hours" : " minutes") : "";
+            return verb + " my pc" + delay;
+        }
+
+        // Typing: "écris salut dans Discord", "dis salut dans Discord"
+        m = Regex.Match(text, @"^(?:[ée]cris|tape) (.+?) dans (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "type " + m.Groups[1].Value.Trim() + " in " + Target(m.Groups[2].Value);
+        m = Regex.Match(text, @"^(?:dis|envoie) (.+?) (?:dans|sur) (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "say " + m.Groups[1].Value.Trim() + " in " + Target(m.Groups[2].Value);
+
+        // Memory: "retiens que je main Jett", "oublie mon ancien travail"
+        m = Regex.Match(text, @"^(?:retiens|souviens-toi) (?:que |de )?(.+)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "remember that " + m.Groups[1].Value.Trim();
+        m = Regex.Match(text, @"^oublie (?:que |de )?(.+)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "forget about " + m.Groups[1].Value.Trim();
+
+        // Watch: "préviens-moi quand Discord se lance"
+        m = Regex.Match(text, @"^(?:pr[ée]viens-moi|dis-moi|avertis-moi) (?:quand|si) (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "tell me when " + m.Groups[1].Value.Trim();
+
+        // Search: "cherche la météo demain", "cherche des chats sur YouTube", "google la météo"
+        m = Regex.Match(text, @"^cherche (.+?) sur (youtube|google|spotify)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "search " + m.Groups[2].Value.ToLowerInvariant() + " for " + m.Groups[1].Value.Trim();
+        m = Regex.Match(text, @"^(?:cherche|google|regarde) (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Regex.IsMatch(m.Groups[1].Value, @"^(mon [ée]cran|[çc]a)$", RegexOptions.IgnoreCase))
+            return "google " + m.Groups[1].Value.Trim();
+
+        // Music and games: "mets du lofi sur Spotify", "joue à Fortnite", "mets de la musique"
+        m = Regex.Match(text, @"^(?:mets|joue|lance) (.+?) sur (spotify|youtube music|youtube|deezer|apple music)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "play " + m.Groups[1].Value.Trim() + " on " + m.Groups[2].Value.ToLowerInvariant();
+        m = Regex.Match(text, @"^mets de la musique$", RegexOptions.IgnoreCase);
+        if (m.Success) return "play some music";
+        m = Regex.Match(text, @"^joue [àa] (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value))) return "play " + Target(m.Groups[1].Value);
+
+        // Open a site in a named browser: "ouvre Wikipédia sur Brave"
+        m = Regex.Match(text, @"^(?:ouvre|affiche) (.+?) (?:sur|dans|avec) (brave|chrome|firefox|edge|opera|arc)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "on " + m.Groups[2].Value.ToLowerInvariant() + " open " + Target(m.Groups[1].Value);
+
+        // Window arranging: "mets Discord à gauche", "mets Discord en haut à droite", "centre Discord"
+        m = Regex.Match(text, @"^(?:mets|place|colle|envoie) (.+?) en (haut|bas) [àa] (gauche|droite)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value)))
+            return "put " + Target(m.Groups[1].Value) + " " + (m.Groups[2].Value.ToLowerInvariant() == "haut" ? "top" : "bottom") + " " + (m.Groups[3].Value.ToLowerInvariant() == "gauche" ? "left" : "right");
+        m = Regex.Match(text, @"^(?:mets|place|colle|envoie) (.+?) [àa] (gauche|droite)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value)))
+            return "snap " + Target(m.Groups[1].Value) + " " + (m.Groups[2].Value.ToLowerInvariant() == "gauche" ? "left" : "right");
+        m = Regex.Match(text, @"^(?:mets|place|colle) (.+?) en (haut|bas)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value)))
+            return "snap " + Target(m.Groups[1].Value) + " " + (m.Groups[2].Value.ToLowerInvariant() == "haut" ? "top" : "bottom");
+        m = Regex.Match(text, @"^(?:centre|recentre) (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value))) return "centre " + Target(m.Groups[1].Value);
+        m = Regex.Match(text, @"^(?:envoie|mets|d[ée]place) (.+?) sur l'autre [ée]cran$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value))) return "send " + Target(m.Groups[1].Value) + " to my other screen";
+        m = Regex.Match(text, @"^(?:[ée]pingle|garde) (.+?) (?:au premier plan|au-dessus|devant)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value))) return "pin " + Target(m.Groups[1].Value) + " on top";
+        m = Regex.Match(text, @"^[ée]pingle (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value))) return "pin " + Target(m.Groups[1].Value);
+        m = Regex.Match(text, @"^d[ée]s[ée]pingle (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success && !Blocked(Target(m.Groups[1].Value))) return "unpin " + Target(m.Groups[1].Value);
+
+        // End a task: "termine la tâche Discord"
+        m = Regex.Match(text, @"^(?:termine|tue) la t[âa]che (.+)$", RegexOptions.IgnoreCase);
+        if (m.Success) return "end task for " + Target(m.Groups[1].Value);
+
+        // Apps: open, close, minimise, maximise, restore, switch.
+        m = Regex.Match(text, @"^(ouvre|ouvrir|lance|lancer|d[ée]marre|d[ée]marrer|ferme|fermer|quitte|quitter|arr[êe]te|arr[êe]ter|r[ée]duis|r[ée]duire|minimise|minimiser|agrandis|maximise|maximiser|restaure|affiche|afficher|montre(?:-moi)?|montrer|va sur|passe [àa])\s+(.+)$", RegexOptions.IgnoreCase);
+        if (!m.Success) return null;
+        string appVerb = m.Groups[1].Value.ToLowerInvariant();
+        string target = Target(m.Groups[2].Value);
+        if (Blocked(target)) return null;
+        string english;
+        if (Regex.IsMatch(appVerb, @"^(ouvre|ouvrir|lance|lancer|d)")) english = "open";
+        else if (Regex.IsMatch(appVerb, @"^(ferme|fermer|quitte|quitter|arr)")) english = "close";
+        else if (Regex.IsMatch(appVerb, @"^(r[ée]duis|r[ée]duire|minimise|minimiser)")) english = "minimise";
+        else if (Regex.IsMatch(appVerb, @"^(agrandis|maximise|maximiser)")) english = "maximise";
+        else if (appVerb == "restaure") english = "restore";
+        else english = "show me";
+        return english + " " + target;
+    }
+}
