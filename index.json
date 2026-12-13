@@ -410,14 +410,6 @@
       "about": "A tiny code mod to learn from. Say \"mod check\" and she answers and counts how many times you've asked."
     },
     {
-      "folder": "hide-and-seek",
-      "file": "hide-and-seek.capri-code",
-      "name": "Hide and Seek",
-      "kind": "code",
-      "author": "Issei",
-      "about": "Capri hides somewhere on your desktop and you find her. Click or pat her when you spot her."
-    },
-    {
       "folder": "holocall",
       "file": "holocall.capri-code",
       "name": "Holocall",
@@ -776,14 +768,6 @@
       "kind": "settings",
       "author": "Vocyn",
       "about": "She answers to words that sound like her name, not only exact spellings, like Caprice, Capris or Cah Pree."
-    },
-    {
-      "folder": "sleep-timer",
-      "file": "sleep-timer.capri-code",
-      "name": "Sleep Timer",
-      "kind": "code",
-      "author": "Issei",
-      "about": "Puts your PC to sleep or shuts it down later, with a warning first."
     },
     {
       "folder": "smart-reminders",

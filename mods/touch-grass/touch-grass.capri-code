@@ -1,9 +1,9 @@
 // capri-mod: 1
 // id: touch-grass
 // name: Touch Grass
-// version: 1.0.0
+// version: 2.0.0
 // author: Issei
-// description: Counts your gaming time and roasts you when it is time for a break.
+// description: Counts your gaming time, by game, for today and the last seven days.
 
 using System;
 using System.Collections.Generic;
@@ -16,7 +16,8 @@ using CapriDesktop;
 
 // Every 30 seconds it looks at the windows on screen and counts the ones whose program lives in a game library:
 // Steam, Epic, Riot, Xbox, GOG, Ubisoft and EA folders, plus a few well-known games outside them. Playtime stays in
-// this mod's own folder, a line per game per day, and anything older than five weeks is dropped.
+// this mod's own folder, a line per game per day, and anything older than five weeks is dropped. Break reminders are
+// Capri's own now (her Game break check-in), so it only counts.
 public class TouchGrass : ICapriMod
 {
     // The harness fills these in to test without a clock or real games.
@@ -24,26 +25,13 @@ public class TouchGrass : ICapriMod
     public Func<List<string>> Games;
 
     private const RegexOptions Plain = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-    private const double BreakMinutes = 15, LongestStep = 2, KeepDays = 35;
+    private const double BreakMinutes = 15, LongestStep = 2, KeepDays = 35, LotMinutes = 240;
     private static readonly Regex Wake = new Regex(@"^\s*(?:(?:hey|hi|ok|okay|yo|oi)[\s,]+)?capri\b[\s,.:;!?-]*|[\s,]+capri[\s.!?]*$", Plain);
     private static readonly Regex HowLong = new Regex(@"\bhow\s+(?:long|much)\b.*\b(?:play(?:ed|ing)?|gam(?:ed|ing))\b|\bplay\s*time\b|\bscreen\s*time\b.*\bgam", Plain);
     private static readonly Regex Week = new Regex(@"\b(?:this|the|last|past)\s+week\b|\bweekly\b|\b7\s+days\b|\bseven\s+days\b", Plain);
-    private static readonly Regex Touched = new Regex(@"\bi\s+(?:just\s+)?(?:touched|went\s+and\s+touched)\s+(?:some\s+)?grass\b|\bi\s+(?:just\s+)?(?:went|been|was)\s+outside\b|\bi\s+took\s+a\s+break\b", Plain);
-    private static readonly Regex Setting = new Regex(@"\btouch\s+grass\b.*\b(?:after|every|at)\b|\b(?:remind|tell|roast)\s+me\b.*\bgrass\b.*\b(?:after|every)\b", Plain);
-    private static readonly Regex Quiet = new Regex(@"\b(?:stop|pause|mute|quiet|turn\s+off|disable|no\s+more)\b.*\b(?:touch\s+grass|grass\s+(?:reminders?|roasts?))\b|\btouch\s+grass\s+(?:off|pause)\b", Plain);
-    private static readonly Regex Loud = new Regex(@"\b(?:start|resume|unmute|turn\s+on|enable)\b.*\b(?:touch\s+grass|grass\s+(?:reminders?|roasts?))\b|\btouch\s+grass\s+on\b", Plain);
     private static readonly Regex Status = new Regex(@"\btouch\s+grass\s+(?:status|settings)\b|\bwhat\s+games\s+(?:are\s+you|do\s+you)\s+(?:tracking|counting|see)\b", Plain);
     private static readonly Regex Ignore = new Regex(@"^(?:please\s+)?(?:don'?t|stop|quit)\s+(?:count|track)(?:ing)?\s+(.+?)$|^(.+?)\s+(?:isn'?t|is\s+not|ain'?t)\s+a\s+game$", Plain);
     private static readonly Regex Unignore = new Regex(@"^(?:please\s+)?(?:count|track)\s+(.+?)\s+again$|^(.+?)\s+is\s+a\s+game(?:\s+after\s+all)?$", Plain);
-
-    private static readonly string[] Roasts =
-    {
-        "{1} of {0}. Go touch grass. I'll guard your save file.",
-        "{1} of {0}. Your chair has a you-shaped dent now. Stand up. Stretch. Drink water.",
-        "{1}. I'm not mad, I'm impressed. And a little worried. Grass. Outside. Now.",
-        "{1} of {0}. At this point the grass is touching you.",
-        "Still going? {1}. I'm telling your mum."
-    };
 
     // Game libraries: the folder after one of these is the game's name.
     private static readonly string[] Libraries = { @"\steamapps\common\", @"\epic games\", @"\riot games\", @"\xboxgames\", @"\gog galaxy\games\", @"\ubisoft game launcher\games\", @"\ea games\", @"\origin games\", @"\battle.net\games\" };
@@ -68,22 +56,18 @@ public class TouchGrass : ICapriMod
     private readonly object gate = new object();
     private ICapriHost capri;
     private System.Threading.Timer beat;
-    private string playFile, settingsFile, ignoreFile;
+    private string playFile, ignoreFile;
     private readonly Dictionary<string, double> seconds = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);   // "yyyy-MM-dd\tGame"
     private readonly HashSet<string> ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private List<string> playing = new List<string>();
     private DateTime lastTick, lastPlayed, lastSaved;
     private double session;            // minutes in this sitting, with breaks under 15 minutes not ending it
-    private int nagged;                // how many roasts this sitting
-    private double every = 120;        // minutes
-    private bool quiet;
     private bool started;
 
     public void Start(ICapriHost host)
     {
         capri = host;
         playFile = Path.Combine(host.Folder, "playtime.txt");
-        settingsFile = Path.Combine(host.Folder, "settings.txt");
         ignoreFile = Path.Combine(host.Folder, "not-games.txt");
         if (Games == null) Games = Scan;
         bool real = Clock == null;
@@ -107,7 +91,6 @@ public class TouchGrass : ICapriMod
         List<string> found;
         try { found = Games(); }
         catch (Exception error) { capri.Log("Couldn't look for games: " + error.Message); return; }
-        string say = null;
         lock (gate)
         {
             DateTime now = Clock();
@@ -120,7 +103,7 @@ public class TouchGrass : ICapriMod
                 if ((now - lastSaved).TotalMinutes >= 5) SavePlay();
                 return;
             }
-            if ((now - lastPlayed).TotalMinutes > BreakMinutes) { session = 0; nagged = 0; }
+            if ((now - lastPlayed).TotalMinutes > BreakMinutes) session = 0;
             lastPlayed = now;
             session += step;
             string day = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -131,14 +114,8 @@ public class TouchGrass : ICapriMod
                 seconds.TryGetValue(key, out had);
                 seconds[key] = had + step * 60;
             }
-            if (!quiet && session >= every * (nagged + 1))
-            {
-                say = string.Format(Roasts[Math.Min(nagged, Roasts.Length - 1)], playing[0], Spoken(session));
-                nagged++;
-            }
             if ((now - lastSaved).TotalMinutes >= 1) SavePlay();
         }
-        if (say != null) capri.Say(say);
     }
 
     public bool Heard(string words)
@@ -155,40 +132,10 @@ public class TouchGrass : ICapriMod
     private string Answer(string said)
     {
         DateTime now = Clock();
-        if (Quiet.IsMatch(said))
-        {
-            quiet = true;
-            SaveSettings();
-            return "Fine. I'll keep counting, I just won't say anything. Your spine is on its own.";
-        }
-        if (Loud.IsMatch(said))
-        {
-            quiet = false;
-            SaveSettings();
-            return "Touch grass reminders are back on. Every " + Spoken(every) + " of gaming.";
-        }
-        if (Setting.IsMatch(said))
-        {
-            double minutes = Minutes(Numbers(said.ToLowerInvariant()));
-            if (minutes < 0) return "After how long? Say something like: touch grass after 90 minutes.";
-            if (minutes < 15) return "Less than fifteen minutes? Even I'm not that mean. Fifteen is the least.";
-            if (minutes > 12 * 60) return "Twelve hours is the most. If you're playing longer than that, we need to talk.";
-            every = minutes;
-            quiet = false;
-            SaveSettings();
-            return "Okay. I'll roast you after " + Spoken(every) + " of gaming, and again every " + Spoken(every) + " after that.";
-        }
-        if (Touched.IsMatch(said))
-        {
-            session = 0;
-            nagged = 0;
-            lastPlayed = DateTime.MinValue;
-            return "Proud of you. Did it feel weird? The sun's real, by the way. Sitting reset.";
-        }
         if (Status.IsMatch(said))
         {
             string games = playing.Count == 0 ? "I don't see a game running right now." : "I see " + Joined(playing) + " running.";
-            return games + (quiet ? " Reminders are off." : " I roast you every " + Spoken(every) + " of gaming.") + (ignored.Count > 0 ? " Not counting " + Joined(new List<string>(ignored)) + "." : "");
+            return games + (ignored.Count > 0 ? " Not counting " + Joined(new List<string>(ignored)) + "." : "");
         }
         Match ignore = Ignore.Match(said);
         if (ignore.Success)
@@ -245,7 +192,7 @@ public class TouchGrass : ICapriMod
         if (total < 60) return "You haven't gamed today. Who are you and what did you do with my gremlin?";
         string top = Top(today, 3);
         string sitting = playing.Count > 0 && session >= 1 ? " This sitting: " + Spoken(session) + "." : "";
-        return "Today: " + Spoken(total / 60) + ". " + top + sitting + (total / 60 >= every * 2 ? " Grass misses you." : "");
+        return "Today: " + Spoken(total / 60) + ". " + top + sitting + (total / 60 >= LotMinutes ? " Grass misses you." : "");
     }
 
     private string WeekReport(DateTime now)
@@ -379,15 +326,6 @@ public class TouchGrass : ICapriMod
                         seconds[parts[0] + "\t" + parts[1]] = value;
                 }
             }
-            if (File.Exists(settingsFile))
-                foreach (string line in File.ReadAllLines(settingsFile))
-                {
-                    string[] parts = line.Split('=');
-                    double value;
-                    if (parts.Length != 2) continue;
-                    if (parts[0] == "every" && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value >= 15 && value <= 720) every = value;
-                    if (parts[0] == "quiet") quiet = parts[1] == "yes";
-                }
             if (File.Exists(ignoreFile)) foreach (string line in File.ReadAllLines(ignoreFile)) if (line.Trim().Length > 0) ignored.Add(line.Trim());
         }
         catch (IOException error) { capri.Log(error.Message); }
@@ -405,7 +343,6 @@ public class TouchGrass : ICapriMod
         Write(playFile, lines);
     }
 
-    private void SaveSettings() { Write(settingsFile, new List<string> { "every=" + every.ToString(CultureInfo.InvariantCulture), "quiet=" + (quiet ? "yes" : "no") }); }
     private void SaveIgnored() { Write(ignoreFile, new List<string>(ignored)); }
 
     private void Write(string file, List<string> lines)
@@ -416,41 +353,6 @@ public class TouchGrass : ICapriMod
     }
 
     // ---- Words ----
-
-    private static double Minutes(string low)
-    {
-        string text = Regex.Replace(low, @"\bhalf\s+(?:an\s+|a\s+)?hour\b", "30 minutes");
-        text = Regex.Replace(text, @"\b(?:a|an|one)\s+(hour|hr|minute|min)\b", "1 $1");
-        double total = -1;
-        foreach (Match part in Regex.Matches(text, @"(\d+(?:\.\d+)?)\s*(h|hrs?|hours?|m|mins?|minutes?)\b(\s+and\s+a\s+half)?", Plain))
-        {
-            double value = double.Parse(part.Groups[1].Value, CultureInfo.InvariantCulture);
-            if (part.Groups[3].Success) value += 0.5;
-            total = Math.Max(total, 0) + (part.Groups[2].Value.StartsWith("h") ? value * 60 : value);
-        }
-        return total;
-    }
-
-    private static readonly Regex NumberWords = new Regex(
-        @"\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-]+(?:one|two|three|four|five|six|seven|eight|nine)\b)?" +
-        @"|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b", Plain);
-    private static readonly string[] Small = { "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen" };
-    private static readonly string[] Tens = { "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety" };
-
-    private static string Numbers(string text)
-    {
-        return NumberWords.Replace(text, delegate(Match word)
-        {
-            int total = 0;
-            foreach (string piece in Regex.Split(word.Value.ToLowerInvariant(), @"[\s-]+"))
-            {
-                int small = Array.IndexOf(Small, piece), tens = Array.IndexOf(Tens, piece);
-                if (small >= 0) total += small;
-                else if (tens >= 2) total += tens * 10;
-            }
-            return total.ToString();
-        });
-    }
 
     private static string Spoken(double minutes)
     {

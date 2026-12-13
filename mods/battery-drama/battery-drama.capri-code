@@ -1,30 +1,27 @@
 // capri-mod: 1
 // id: battery-drama
 // name: Low Battery Drama
-// version: 1.0.1
+// version: 1.1.0
 // author: Issei
 // description: On a laptop she gets more dramatic as the battery runs down, from a worried look at 30% to lying down at 5%, and cheers when you plug in.
-// permissions: system, chat
+// permissions: system
 // requires: api 3
 
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using CapriDesktop;
 
 // Each step happens once per drain: at 30, 20, 10, 5 and 2 percent. If the battery drops past several at once, only the
 // lowest speaks. Plugging in starts the steps over, and the cheer is bigger the closer it got. Full while charging, she
-// says so once per charge. On a PC without a battery it does nothing, and says so if asked.
+// says so once per charge. On a PC without a battery it does nothing. Questions about the battery are Capri's own now: her PC
+// check reads it.
 public class BatteryDrama : ICapriMod
 {
     // The harness fills this in to test without dice.
     public Func<int, int> Pick;
 
-    private const RegexOptions Plain = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-    private static readonly Regex Wake = new Regex(@"^\s*(?:(?:hey|hi|ok|okay|yo|oi)[\s,]+)?capri\b[\s,.:;!?-]*|[\s,]+capri[\s.!?]*$", Plain);
-    private static readonly Regex Ask = new Regex(@"^(?:battery|(?:what'?s|what\s+is)\s+(?:the\s+|my\s+)?battery(?:\s+(?:at|level|percentage))?|how(?:'?s|\s+is)\s+(?:the\s+|my\s+)?battery(?:\s+(?:doing|going|looking))?|how\s+much\s+battery(?:\s+(?:do\s+i\s+have|is\s+left|left))?|battery\s+(?:level|status|check|percentage)|am\s+i\s+charging|is\s+it\s+charging)$", Plain);
 
     private static readonly int[] Steps = { 30, 20, 10, 5, 2 };
     private static readonly string[][] Lines =
@@ -61,30 +58,12 @@ public class BatteryDrama : ICapriMod
         if (last >= 0 && !charging) foreach (int s in Steps) if (last <= s) fired.Add(s);
         if (last >= 0) lowest = last;
         capri.System.BatteryChanged += Changed;
-        capri.Chat.AddContext(delegate
-        {
-            int b = capri.System.Battery;
-            if (b < 0) return null;
-            return "Laptop battery: " + b + "%, " + (capri.System.Charging ? "charging" : "not charging") + ".";
-        });
         capri.Ui.SetOptions("Low Battery Drama", MakeOptions);
     }
 
     public void Stop() { }
 
-    public bool Heard(string words)
-    {
-        string said = Wake.Replace(words ?? "", "").Trim().TrimEnd('.', '!', '?').Trim();
-        if (!Ask.IsMatch(said)) return false;
-        int b = capri.System.Battery;
-        if (b < 0) { Say("No battery here. I run on the wall."); return true; }
-        bool c = capri.System.Charging;
-        if (c) Say(b >= 100 ? "Full, and still plugged in." : b + " percent and charging.");
-        else if (b <= 10) Say(b + " percent and not charging. Please plug me in.");
-        else if (b <= 30) Say(b + " percent, not charging. Charger soon.");
-        else Say(b + " percent. We're fine.");
-        return true;
-    }
+    public bool Heard(string words) { return false; }
 
     private void Changed(int percent, bool plugged)
     {

@@ -19,4 +19,6 @@ For the call, her voice gets her own robot and glitch effects turned up a little
 
 "Hang up", "end this call" and "disconnect" only end a holocall while one is on, so they still work for her own call mode the rest of the time.
 
+Capri 1.0 has a Holocall of her own too, opened from her Size menu or the call sigil. This one is the small corner call screen you start by saying "holo call".
+
 To follow her voice and change it, the mod reads a few of Capri's own private settings. If a Capri update renames them, the call screen still works, but her mouth won't follow her voice and her voice stays normal until the mod is updated. Windows only.

@@ -1,7 +1,7 @@
 // capri-mod: 1
 // id: holocall
 // name: Holocall
-// version: 1.2.1
+// version: 1.2.2
 // author: Issei
 // description: Say "holo call" and she stays on a little call screen in the corner, glitchy face, call-line voice and all, until you say "hang up".
 
@@ -634,10 +634,10 @@ internal sealed class Look : IDisposable
 
         // her eyes: each look is drawn on a whole portrait and toned the same way, then cut out as a patch
         int ex0 = size, ey0 = size, ex1 = 0, ey1 = 0;
-        Socket[] spots = new Socket[EyeSpots.Length];
+        Eyehole[] spots = new Eyehole[EyeSpots.Length];
         for (int e = 0; e < spots.Length; e++)
         {
-            spots[e] = new Socket(src, size, EyeSpots[e], s);
+            spots[e] = new Eyehole(src, size, EyeSpots[e], s);
             ex0 = Math.Min(ex0, spots[e].X0); ey0 = Math.Min(ey0, spots[e].Y0); ex1 = Math.Max(ex1, spots[e].X1); ey1 = Math.Max(ey1, spots[e].Y1);
         }
         int pad = Math.Max(2, (int)(2 * s));
@@ -646,7 +646,7 @@ internal sealed class Look : IDisposable
         for (int look = 0; look < Looks; look++)
         {
             int[] px = (int[])src.Clone();
-            foreach (Socket spot in spots) spot.Draw(px, size, look);
+            foreach (Eyehole spot in spots) spot.Draw(px, size, look);
             using (Bitmap whole = Toned(px, size)) eyes[look] = whole.Clone(eyeAt, PixelFormat.Format32bppPArgb);
         }
         return all;
@@ -654,7 +654,7 @@ internal sealed class Look : IDisposable
 
     // One of her eyes: its socket (the dark inside of its green ring), its iris (the blue and the white glint), and the
     // green of her mask round it, for her lids.
-    private sealed class Socket
+    private sealed class Eyehole
     {
         internal int X0, Y0, X1, Y1;
         private readonly float cx, cy, r;
@@ -663,7 +663,7 @@ internal sealed class Look : IDisposable
         private readonly int dark, lid, line, top, bottom;
         private readonly float s;
 
-        internal Socket(int[] px, int size, float[] spot, float scale)
+        internal Eyehole(int[] px, int size, float[] spot, float scale)
         {
             src = px; s = scale;
             cx = (spot[0] - CropX) * s; cy = (spot[1] - CropY) * s; r = spot[2] * s;
