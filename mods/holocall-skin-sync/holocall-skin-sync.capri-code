@@ -1,0 +1,1195 @@
+// capri-mod: 1
+// id: holocall-skin-sync
+// name: Holocall Skin Sync
+// version: 1.2.0
+// author: Holocall Skin Sync
+// description: Đồng bộ và ghim cả bộ skin nhiều lớp trong Holocall. Capri Windows 1.0.3.
+// permissions: skins
+// Readable source. Integrates with Capri Desktop by Lachy. No bundled artwork.
+using System;
+using System.IO;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using System.Diagnostics;
+using System.Windows.Forms;
+using Map = System.Collections.Generic.Dictionary<string,object>;
+
+public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
+{
+    const BindingFlags B = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static;
+    static Type Core(string name) { return typeof(CapriDesktop.ICapriMod).Assembly.GetType("CapriDesktop." + name, true); }
+    static object Read(object source, string key) {
+        Type t = source as Type ?? source.GetType();
+        return t.GetField(key, B).GetValue(source);
+    }
+    static void Write(object target, string key, object value) { target.GetType().GetField(key,B).SetValue(target,value); }
+    static void Field(Type t, string name, Type type) {
+        FieldInfo f = t.GetField(name,B);
+        if (f == null || f.FieldType != type) throw new MissingFieldException(name);
+    }
+    Type companion, window, art, pack;
+    MethodInfo render, keepWorn, faceSize, parse, shape, callLevel, mouthFor, changes, finished;
+    ConstructorInfo makeStill;
+    PropertyInfo full;
+    object[] poses;
+
+    void Check() {
+        companion = Core("Companion"); window = Core("HoloWindow"); art = Core("HoloArt"); pack = Core("CompanionPack");
+        if (owner.GetType() != companion || companion.Assembly.GetName().Name != "CapriCore" ||
+            companion.Assembly.GetName().Version.ToString() != "1.0.3.0") throw new NotSupportedException();
+        changes=companion.GetMethod("Changes",B,null,new[]{typeof(string),typeof(string)},null);
+        finished=companion.GetMethod("Finished",B,null,new[]{typeof(Bitmap)},null);
+        if(changes==null || finished==null || changes.ReturnType!=typeof(Bitmap) || finished.ReturnType!=typeof(Bitmap)) throw new MissingMethodException();
+        Field(Core("ArtColors"),"table",typeof(int[]));
+        Type view = Core("HoloView"), scene = Core("HoloScene"), pose = Core("HoloPose");
+        Field(companion,"holoWindow",window); Field(companion,"SkinFolder",typeof(string));
+        Field(companion,"SkinAccessories",typeof(string[])); Field(companion,"LegacyArt",typeof(bool));
+        Field(companion,"clock",typeof(Stopwatch)); Field(companion,"speaker",Core("Speaker"));
+        Field(companion,"speech",typeof(string));
+        Field(companion,"mouths",typeof(int[])); Field(companion,"speechStart",typeof(double));
+        Field(companion,"chatting",typeof(bool)); Field(pack,"Active",Core("CompanionInfo"));
+        Field(Core("CompanionInfo"),"Folder",typeof(string));
+        Field(window,"read",typeof(Func<>).MakeGenericType(view));
+        Field(window,"art",art); Field(window,"scale",typeof(float)); Field(window,"scene",scene);
+        Field(window,"drawn",typeof(string)); Field(art,"idle",typeof(Bitmap));
+        Field(window,"faces",typeof(Dictionary<,>).MakeGenericType(pose,typeof(Bitmap)));
+        Field(scene,"View",view); Field(view,"Expression",typeof(Nullable<>).MakeGenericType(pose));
+        foreach(string k in new[]{"Listening","Speaking","Thinking","Motion","TalkOn","Muted","InCall","CanTalk"}) Field(view,k,typeof(bool));
+        foreach(string k in new[]{"local","transcribing","noiseHold","pushing"}) Field(companion,k,typeof(bool));
+        foreach(string k in new[]{"lineBegan","hearingWordsAt","hearingLoudAt","callYou"}) Field(companion,k,typeof(double));
+        Field(companion,"dictation",Core("Dictation"));
+        Field(companion,"loudRun",typeof(int)); Field(companion,"quietRun",typeof(int));
+        Field(companion,"utterance",typeof(List<short[]>));
+        Field(view,"Caption",typeof(string));
+        makeStill = art.GetConstructor(B,null,new[]{typeof(Bitmap)},null);
+        render = window.GetMethod("Render",B,null,Type.EmptyTypes,null);
+        keepWorn = window.GetMethod("KeepWorn",B,null,Type.EmptyTypes,null);
+        full = window.GetProperty("FullSize",B);
+        faceSize = Core("HoloInk").GetMethod("FaceSize",B,null,new[]{typeof(float)},null);
+        parse = Core("PluginJson").GetMethod("Parse",B,null,new[]{typeof(string),typeof(bool)},null);
+        shape = Core("Speaker").GetMethod("Shape",B,null,Type.EmptyTypes,null);
+        mouthFor = companion.GetMethod("MouthFor",B,null,new[]{typeof(char),typeof(int)},null);
+        callLevel = companion.GetMethod("CallHerLevel",B,null,new[]{typeof(double)},null);
+        if (Core("Speaker").GetProperty("Busy",B)==null || makeStill == null || render == null || keepWorn == null || full == null || full.PropertyType != typeof(bool)
+            || faceSize == null || faceSize.ReturnType != typeof(Size) || parse == null || shape == null || callLevel == null || mouthFor==null || mouthFor.ReturnType!=typeof(int))
+            throw new MissingMethodException();
+        var all = new List<object>(); foreach(object p in Enum.GetValues(pose)) all.Add(p); poses = all.ToArray();
+    }
+
+    CapriDesktop.ICapriHost host;
+    CapriDesktop.ICapriStore store;
+    Form owner, win;
+    Timer timer;
+    readonly Stopwatch time = new Stopwatch();
+    bool stopped, busy, enabled, automatic, motion, lips, emotion, layers, accents;
+    string home, mods, pin, message = "";
+    long scanAt, fileAt;
+    double frameAt;
+    IDisposable original, still;
+    Bitmap canvas;
+    int framesDrawn;
+    public void Start(CapriDesktop.ICapriHost api) {
+        if (api.CapriVersion != "1.0.3") { api.Log("Holocall Skin Sync needs Windows 1.0.3. Inactive."); return; }
+        host = api;
+        try {
+            owner = host.Ui.Window;
+            Check();
+            home = Path.GetFullPath(host.Folder);
+            mods = Path.GetDirectoryName(home);
+            store = host.Store;
+            LoadSettings();
+            host.Ui.SetOptions("Holocall Skin Sync", Options);
+            time.Start();
+            timer = new Timer { Interval = 65 };
+            timer.Tick += Pulse;
+            owner.VisibleChanged += Changed;
+            timer.Start();
+            Changed(null, EventArgs.Empty);
+        } catch (Exception e) { Fail(e); }
+    }
+    public bool Heard(string words) { return false; }
+    void Fail(Exception e) {
+        if (stopped) return;
+        Stop();
+        try { host.Log("Holocall Skin Sync inactive. " + e.GetType().Name); } catch { }
+    }
+    public void Stop() {
+        stopped = true;
+        if (timer != null) { timer.Stop(); timer.Dispose(); timer = null; }
+        if (owner != null) owner.VisibleChanged -= Changed;
+        try { Release(true); } finally {
+            foreach(Look l in cache) l.Dispose();
+            cache.Clear(); current = null;
+        }
+    }
+
+    // Keep ownership local to this window. Capri may replace and dispose our art on KeepWorn.
+    static void ClearFaces(Form w) {
+        IDictionary d = (IDictionary)Read(w,"faces");
+        var unique = new HashSet<Bitmap>();
+        foreach(Bitmap b in d.Values) unique.Add(b);
+        d.Clear();
+        foreach(Bitmap b in unique) b.Dispose();
+        Write(w,"drawn",null);
+    }
+    // Keep the original view as input. Modify only a copy used by HoloWindow's
+    // label and illustration. The talk/mute buttons always retain their real values.
+    static readonly MethodInfo copyView=typeof(object).GetMethod("MemberwiseClone",B);
+    object originalRead,displayRead,paintView;
+    Func<T> Display<T>(Func<T> source) where T:class {
+        return delegate {
+            T view=paintView as T ?? source();
+            if(view==null || stopped || win==null || !enabled) return view;
+            var copy=(T)copyView.Invoke(view,null);
+            bool muted=(bool)Read(view,"Muted");
+            bool listening=!muted && phase=="listening";
+            bool speaking=!listening && (bool)Read(view,"Speaking");
+            Write(copy,"Listening",listening);
+            Write(copy,"Speaking",speaking);
+            Write(copy,"Thinking",!listening && !speaking && ((bool)Read(view,"Thinking") || (!muted && phase=="thinking")));
+            return copy;
+        };
+    }
+    void Release(bool repaint) {
+        var w = win;
+        if (w == null) return;
+        w.Disposed -= Closed; w.VisibleChanged -= Ready; w.ClientSizeChanged -= Ready;
+        win = null;
+        if(displayRead!=null && ReferenceEquals(Read(w,"read"),displayRead)) Write(w,"read",originalRead);
+        originalRead=displayRead=paintView=null;
+        var saved = original; var proxy = still;
+        original = still = null; canvas = null;
+        if (w.IsDisposed || w.Disposing || !ReferenceEquals(Read(w,"art"),proxy)) {
+            saved.Dispose(); return;
+        }
+        Write(w,"art",saved);
+        ClearFaces(w);
+        proxy.Dispose();
+        if (repaint && w.IsHandleCreated && w.Visible) render.Invoke(w,null);
+    }
+    void Closed(object sender, EventArgs e) {
+        try {
+            if (sender == win) Release(false);
+            Changed(null,e); // Full size constructs its successor before disposing this window.
+        } catch(Exception ex) { Fail(ex); }
+    }
+    void Ready(object sender,EventArgs e) {
+        try { if (sender == win && win.Visible && win.IsHandleCreated && !win.Disposing && current != null) PaintFrame(time.ElapsedMilliseconds, false); }
+        catch(Exception ex) { Fail(ex); }
+    }
+    void Bind(Form w) {
+        keepWorn.Invoke(w,null);
+        var proxy = (IDisposable)makeStill.Invoke(new object[]{null});
+        original = (IDisposable)Read(w,"art");
+        win = w; still = proxy;
+        Write(w,"art",proxy); ClearFaces(w);
+        originalRead=Read(w,"read");
+        displayRead=GetType().GetMethod("Display",B).MakeGenericMethod(Core("HoloView")).Invoke(this,new[]{originalRead});
+        Write(w,"read",displayRead);
+        w.Disposed += Closed; w.VisibleChanged += Ready; w.ClientSizeChanged += Ready;
+        ResetState();
+        if (w.IsHandleCreated && w.Visible) PaintFrame(time.ElapsedMilliseconds,true);
+    }
+    void Changed(object sender,EventArgs e) { scanAt = 0; frameAt = 0; Pulse(sender,e); }
+    void Pulse(object sender,EventArgs e) {
+        if (stopped || busy) return;
+        busy = true;
+        try {
+            long now = time.ElapsedMilliseconds;
+            Form w = enabled ? Read(owner,"holoWindow") as Form : null;
+            if (w != null && (w.IsDisposed || w.Disposing || w.GetType()!=window)) w = null;
+            if (win != null && (win != w || !ReferenceEquals(Read(win,"art"),still))) Release(true);
+            int interval = w == null ? 100 : 15;
+            if (timer.Interval != interval) timer.Interval = interval;
+            if (w == null) {
+                if(now>=scanAt) {scanAt=now+250;ShowOutfit();}
+                ResetState();return;
+            }
+            if (now >= scanAt) {
+                scanAt = now + 110;
+                RefreshLook(now);
+                ShowOutfit();
+            }
+            if (current == null || current.Base == null) { Release(true); return; }
+            if (win == null) { Bind(w); return; }
+            if (!w.IsHandleCreated || !w.Visible || now < frameAt) return;
+            double period = (bool)full.GetValue(w,null) ? 62.5 : 1000.0/27;
+            frameAt = Math.Max(frameAt + period, now + period * .48);
+            PaintFrame(now,true);
+        } catch(Exception ex) { Fail(ex); }
+        finally { busy = false; }
+    }
+    void PaintFrame(long now,bool present) {
+        Size size = (bool)full.GetValue(win,null) ? win.ClientSize :
+            (Size)faceSize.Invoke(null,new object[]{Read(win,"scale")});
+        if (size.Width <= 0 || size.Height <= 0) return;
+        bool fresh = canvas == null || canvas.Size != size;
+        if (fresh) {
+            ClearFaces(win);
+            var b = new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb);
+            canvas = b;
+            // One shared surface avoids separate full-screen bitmaps for all eight native poses.
+            IDictionary faces = (IDictionary)Read(win,"faces");
+            foreach(object p in poses) faces[p] = b;
+        }
+        // Sample the current turn once and present that same snapshot, with no one-frame lag.
+        object view = ((Func<object>)originalRead)() ?? Activator.CreateInstance(Core("HoloView"),true);
+        Draw(view,now);
+        if (fresh) {
+            // Face() disposes a stale cache entry before calling Scaled(art.Pose()).
+            // The source in HoloArt must survive that eviction independently.
+            Bitmap prior = (Bitmap)Read(still,"idle");
+            Write(still,"idle",(Bitmap)canvas.Clone());
+            prior.Dispose();
+        }
+        Write(win,"drawn",null);
+        framesDrawn++;
+        if (present && win.Visible) {
+            paintView=view;
+            try { render.Invoke(win,null); } finally { paintView=null; }
+        }
+    }
+
+
+    // Only read installed art and our optional private portrait directory. Paths in JSON are never opened.
+    static object Val(Map m,string k) { object v; return m != null && m.TryGetValue(k,out v) ? v : null; }
+    static string Str(Map m,string k) { return Val(m,k) as string ?? ""; }
+    static int Num(Map m,string k,int d) { object v = Val(m,k); return v is double && Math.Abs((double)v)<65536 ? (int)(double)v : d; }
+    static bool Flag(Map m,string k) { return true.Equals(Val(m,k)); }
+    static int Limit(int value,int min,int max) { return Math.Max(min,Math.Min(max,value)); }
+    static bool NameOK(string s) { return !String.IsNullOrEmpty(s) && Regex.IsMatch(s,@"\A[a-z0-9][a-z0-9_-]{0,47}\z"); }
+    static int[] Points(Map map,string key,int count) {
+        var a = Val(map,key) as List<object>;
+        if (a == null || a.Count != count) return null;
+        int[] values = new int[count];
+        for(int i=0;i<count;i++) {
+            if (!(a[i] is double) || Math.Abs((double)a[i])>8192) return null;
+            values[i]=(int)(double)a[i];
+        }
+        return values;
+    }
+    static bool FolderOK(string dir) {
+        return Directory.Exists(dir) && (File.GetAttributes(dir) & FileAttributes.ReparsePoint)==0;
+    }
+    static bool Normal(FileInfo f,long max) {
+        return f.Exists && f.Length>0 && f.Length<=max && (f.Attributes & FileAttributes.ReparsePoint)==0;
+    }
+    Map Json(string dir,string name) {
+        if (dir==null) return null;
+        try {
+            var file = new FileInfo(Path.Combine(dir,name+".json"));
+            if (Normal(file,524288)) return parse.Invoke(null,new object[]{File.ReadAllText(file.FullName),true}) as Map;
+        } catch(Exception) { }
+        return null;
+    }
+    static Bitmap Png(string dir,string name) {
+        if (dir==null || !Regex.IsMatch(name,@"\A[a-z0-9][a-z0-9_-]{0,63}\z")) return null;
+        try {
+            var f = new FileInfo(Path.Combine(dir,name+".png"));
+            if (!Normal(f,33554432)) return null;
+            using(var stream = f.OpenRead())
+            using(var reader = new BinaryReader(stream)) {
+                if (reader.ReadUInt64()!=0x0A1A0A0D474E5089UL || reader.ReadUInt32()!=0x0D000000 || reader.ReadUInt32()!=0x52444849) return null;
+                byte[] a=reader.ReadBytes(8);
+                if (a.Length!=8 || a[0]+a[1]+a[4]+a[5]!=0) return null;
+                int w=a[2]*256+a[3],h=a[6]*256+a[7];
+                if(w<1 || h<1 || w>32767 || h>8192 || (long)w*h>16777216) return null;
+                stream.Position=0;
+                using(var image=Image.FromStream(stream,false,true)) {
+                    if (image.Width!=w || image.Height!=h || image.RawFormat.Guid!=ImageFormat.Png.Guid) return null;
+                    return new Bitmap(image);
+                }
+            }
+        } catch(Exception) { return null; }
+    }
+    class Strip {
+        public Bitmap Image, Mouth, Eyes, Hand, Talk;
+        public bool Seated, Mirror;
+        public int Count=1, Fps=12, BlinkCount=1;
+        public string Name;
+        public bool Loop=true, Body, CompleteBlink;
+        public int[] Lip, Blink, Pivot;
+        public Rectangle Box;
+        public int W { get { return Image.Width / Count; } }
+        public int H { get { return Image.Height; } }
+    }
+    sealed class Look : IDisposable {
+        public string Id, Name, Folder, Extra, Key, Skipped="";
+        public bool Dress, Legacy, Animation, OnlyAccessory, Replay, HasLayers;
+        public HashSet<string> Used=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public int X,Y,Zoom,Crop,Top;
+        public Color Tint=Color.Empty;
+        public Strip Base, Standing;
+        public int Source;
+        public Map Poses;
+        public string[] Layers;
+        public Dictionary<string,Map> Specs=new Dictionary<string,Map>();
+        public Dictionary<string,string> Moves=new Dictionary<string,string>();
+        public Dictionary<string,Strip> Loaded=new Dictionary<string,Strip>();
+        public List<Bitmap> Owned=new List<Bitmap>();
+        public long Bytes;
+        public Bitmap Hold(Bitmap b) {
+            if(b!=null) {
+                long cost=(long)b.Width*b.Height*4;
+                if(Bytes+cost>128L*1024*1024) { b.Dispose(); return null; }
+                Bytes+=cost; Owned.Add(b);
+            }
+            return b;
+        }
+        public void Dispose(){ foreach(var b in Owned) b.Dispose(); Owned.Clear(); Loaded.Clear(); }
+    }
+    List<Look> cache=new List<Look>();
+    Look current;
+    string identity, pinnedLayers="";
+    Label outfitLabel;
+    // A pin stores ordered mod IDs and Capri's layer markers, never image bytes or absolute paths.
+    string WearId(string path) {return Installed(path,"-skin");}
+    string[] LiveStack() {return (string[])Read(companion,"SkinAccessories") ?? new string[0];}
+    string PinList(string[] stack) {
+        var result=new List<string>();
+        foreach(string entry in stack) {
+            if(entry.Length<2 || (entry[0]!='=' && entry[0]!='~')) continue;
+            string id=WearId(entry.Substring(1));
+            if(id!=null) result.Add(entry[0]+id);
+        }
+        return String.Join(",",result);
+    }
+    string[] PinStack() {
+        var result=new List<string>();
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        seen.Add(pin);
+        foreach(string item in pinnedLayers.Split(',')) {
+            if(item.Length<2 || (item[0]!='=' && item[0]!='~')) continue;
+            string id=item.Substring(1);
+            if(!NameOK(id) || !seen.Add(id)) continue;
+            string path=Path.Combine(mods,id+"-skin");
+            if(WearId(path)==id) result.Add(item[0]+path);
+        }
+        return result.ToArray();
+    }
+    void SavePin(string id,string ids) {
+        store.Set("pin",id??""); store.Set("pinnedLayers",ids??"");
+    }
+    // Both the renderer and the status line consume the same ordered set. An empty
+    // stack means Capri is wearing stock art, even if many skin packages are installed.
+    sealed class Outfit {
+        public string Folder, Id;
+        public string[] Stack;
+        public bool Pack, Pinned, Stock;
+        public bool Contains(string id) {
+            if(id==Id) return true;
+            return Array.Exists(Stack,delegate(string entry){
+                return entry.Length>1 && String.Equals(Path.GetFileName(entry.Substring(1)),id+"-skin",StringComparison.OrdinalIgnoreCase);
+            });
+        }
+    }
+    Outfit ResolveOutfit(bool liveOnly) {
+        object active=Read(pack,"Active");
+        if(active!=null) {
+            string dir=(string)Read(active,"Folder");
+            return new Outfit{Pack=true,Folder=dir,Id=Installed(dir,"-companion"),Stack=new string[0]};
+        }
+        var o=new Outfit{Folder=(string)Read(companion,"SkinFolder"),Stack=LiveStack()};
+        if(!liveOnly && (!automatic || (o.Folder==null && o.Stack.Length==0 && NameOK(pin)))) {
+            o.Pinned=true;
+            o.Folder=NameOK(pin) && pin!="capri"?Path.Combine(mods,pin+"-skin"):null;
+            o.Stack=PinStack();
+        }
+        o.Stock=o.Folder==null && (!o.Pinned || pin=="capri") && o.Stack.Length>0;
+        o.Id=o.Stock?"capri":WearId(o.Folder);
+        return o;
+    }
+    void PinLive(string selected) {
+        Outfit live=ResolveOutfit(true);
+        if(live.Pack) return;
+        if(live.Id!=null) SavePin(live.Id,PinList(live.Stack));
+        else if(!NameOK(pin) || (pin!="capri" && WearId(Path.Combine(mods,pin+"-skin"))!=pin)) SavePin(selected,"");
+    }
+    void SelectPin(string selected) {
+        Outfit live=ResolveOutfit(true);
+        if(live.Pack) return;
+        // Selecting a member of an existing outfit must not strip the other layers.
+        if(live.Id!=null && live.Contains(selected)) SavePin(live.Id,PinList(live.Stack));
+        else if(!ResolveOutfit(false).Contains(selected)) SavePin(selected,"");
+    }
+    void ShowOutfit() {
+        if(outfitLabel==null || outfitLabel.IsDisposed) return;
+        Outfit o=ResolveOutfit(false);
+        string msg;
+        if(!enabled) msg="Đã tắt đồng bộ Holocall.";
+        else if(o.Pack) msg="Đang dùng companion của Capri.";
+        else if(o.Id==null) msg=o.Pinned?"Bộ ghim không khả dụng. Đang dùng Holocall gốc.":"Chưa bật skin nào. Đang dùng Holocall gốc.";
+        else {
+            var ids=new List<string>(); ids.Add(o.Id);
+            if(layers) foreach(string entry in o.Stack) ids.Add(WearId(entry.TrimStart('=','~'))??"?");
+            msg=(o.Pinned?(automatic?"Không có skin bật. Dùng bộ ghim":"Bộ ghim"):"Bộ đang mặc")+" ("+ids.Count+")  "+String.Join(" → ",ids);
+            if(!layers && o.Stack.Length>0) msg+="  ·  Đang ẩn phụ kiện";
+            else if(layers && Read(owner,"holoWindow")!=null) {
+                if(current==null) msg+="\nKhông có ảnh tương thích. Dùng Holocall gốc.";
+                else if(current.Id==o.Id && current.Skipped!="") msg+="\nThiếu ảnh khớp cho tư thế này  ·  "+current.Skipped;
+            }
+            if(o.Pinned && pinnedLayers!="" && o.Stack.Length<pinnedLayers.Split(',').Length) msg+="  ·  Thiếu lớp đã gỡ";
+        }
+        if(msg!=outfitLabel.Text) outfitLabel.Text=msg;
+    }
+    static readonly string[] States={"idle","listening","thinking","speaking","happy","shy","sad","angry","bored","surprised","sleepy","wave"};
+    static readonly string[] Aliases={"idle","listen listening","think thinking","speaking talk","smile happy grin","shy blush","sad cry","angry mad","bored","surprise surprised shock","sleep nap sleepy","wave hello hand"};
+    static string StateOf(string name) {
+        if (String.IsNullOrEmpty(name)) return "";
+        string[] a=name.ToLowerInvariant().Split('_','-');
+        string term=a[a.Length-1];
+        for(int i=0;i<States.Length;i++) if (Array.IndexOf(Aliases[i].Split(' '),term)>=0) return States[i];
+        return "";
+    }
+    static void Specs(Look l,Map info,string key) {
+        var list=Val(info,key) as List<object>;
+        if(list==null) return;
+        foreach(object item in list) {
+            Map s=item as Map;
+            string n=Str(s,"name"), file=Str(s,"strip");
+            if(file.EndsWith(".png",StringComparison.Ordinal)) file=file.Substring(0,file.Length-4);
+            if(file=="") file=n;
+            if(!NameOK(file)) continue;
+            l.Specs[file]=s;
+            if(key=="moves" && NameOK(n)) l.Moves[n]=file;
+        }
+    }
+    static void Stamp(System.Text.StringBuilder sb,string path) {
+        if (path==null || !FolderOK(path)) return;
+        sb.Append('|').Append(path);
+        foreach(FileInfo f in new DirectoryInfo(path).EnumerateFiles()) {
+            if(f.Extension.Equals(".png",StringComparison.OrdinalIgnoreCase) || f.Name=="manifest.json" || f.Name=="skin.json" || f.Name=="companion.json")
+                sb.Append('|').Append(f.Name).Append(':').Append(f.LastWriteTimeUtc.Ticks).Append(':').Append(f.Length);
+        }
+    }
+    string Installed(string path,string suffix) {
+        if (String.IsNullOrEmpty(path)) return null;
+        string file=Path.GetFileName(path);
+        if (!file.EndsWith(suffix,StringComparison.OrdinalIgnoreCase)) return null;
+        string id=file.Substring(0,file.Length-suffix.Length);
+        if(!NameOK(id) || !String.Equals(Path.Combine(mods,file),Path.GetFullPath(path),StringComparison.OrdinalIgnoreCase)) return null;
+        return FolderOK(path) ? id : null;
+    }
+    void RefreshLook(long now) {
+        try { Discover(now); }
+        catch (Exception) { current=null; identity=null; message="Không đọc được tài nguyên. Đang dùng Holocall gốc."; fileAt=0; scanAt=now+700; }
+    }
+    void Discover(long now) {
+        Outfit o=ResolveOutfit(false);
+        bool isPack=o.Pack, manual=o.Pinned, legacy=(bool)Read(companion,"LegacyArt");
+        string folder=o.Folder;
+        string[] stack=layers?o.Stack:new string[0];
+        int[] paletteKey=(int[])Read(Core("ArtColors"),"table");
+        string key=(folder??"")+"|"+String.Join("|",stack)+"|"+legacy+"|"+manual+"|"+isPack+
+            "|colors="+(paletteKey==null?0:System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(paletteKey));
+        if(identity==key && now<fileAt) return;
+        fileAt=now+800;
+        identity=key;
+        string id=o.Id;
+        bool accessoryOnly=o.Stock;
+        if(accessoryOnly && !layers) {current=null;message="Đã ẩn phụ kiện.";return;}
+        var signature=new System.Text.StringBuilder(key);
+        foreach(string layer in stack) {
+            string path=layer.TrimStart('=','~');
+            if(Installed(path,"-skin")==null) { current=null; return; }
+            Stamp(signature,path);
+        }
+        if(id==null) { current=null; message="Chưa có skin phù hợp."; return; }
+        string extraRoot=Path.Combine(home,"holocall");
+        string extra=Path.Combine(extraRoot,id);
+        if(!FolderOK(extraRoot) || !FolderOK(extra)) extra=null;
+        Stamp(signature,folder); Stamp(signature,extra);
+        string stamp=signature.ToString();
+        if(current!=null && current.Key==stamp) return;
+        ResetState();
+        frameAt=0;
+        Look found=cache.Find(delegate(Look a){return a.Key==stamp;});
+        if(found!=null) {cache.Remove(found);cache.Insert(0,found);current=found;message=found.Name;return;}
+        Map info=Json(folder,isPack?"companion":"skin");
+        if(!accessoryOnly && (info==null || Str(info,"id")!=id || Flag(info,"accessory") || Flag(info,"overlay"))) {
+            current=null; message="Thông tin skin không hợp lệ."; return;
+        }
+        var l=new Look{Id=id,Name=Str(info,"name"),Folder=folder,Extra=extra,Key=stamp,Legacy=legacy,Layers=stack,
+            Dress=!manual && !isPack && layers, Replay=!isPack && (manual || !layers),OnlyAccessory=accessoryOnly};
+        if(l.Name=="") l.Name=id;
+        try {
+            Configure(l);
+            Map manifest=Json(extra,"manifest");
+            if (Num(manifest,"version",0)==1 && (Str(manifest,"id")=="" || Str(manifest,"id")==id)) {
+                l.Poses=Val(manifest,"poses") as Map ?? new Map();
+            } else l.Extra=null;
+            Map palette=Val(info,isPack?"palette":"colors") as Map;
+            foreach(string slot in new[]{"accent","hair","eyes","body","skin"}) {
+                string hex=Str(palette,slot);
+                if(Regex.IsMatch(hex,@"\A#[A-Fa-f0-9]{6}\z")) {l.Tint=ColorTranslator.FromHtml(hex);break;}
+            }
+            Specs(l,info,"frames"); Specs(l,info,"moves");
+            // A portrait cannot show accessories drawn for a body strip. Prefer the composed pose in auto.
+            bool layered=stack.Length>0;
+            Strip advanced=l.Source==2 || l.Source==3 || (layered && l.Source==0) ? null : Dedicated(l,"idle");
+            Strip basePose=advanced;
+            if(l.Source==3) basePose=Seated(l);
+            if(l.Source==0 && layered) {
+                l.Standing=Standing(l);
+                basePose=l.Standing;
+                if((basePose==null || basePose.Mouth==null) && l.Folder!=null && File.Exists(Path.Combine(l.Folder,"perch_talk_flipped.png"))) {
+                    Strip seat=Seated(l);
+                    if(seat!=null && seat.Talk!=null) basePose=seat;
+                }
+            }
+            if(l.Source==1 && basePose==null) basePose=Basic(l,"face");
+            if(basePose==null) {
+                l.Standing=Standing(l);
+                if(l.Source==0 && l.Standing!=null && l.Standing.Count==1 && l.Standing.Mouth==null &&
+                   l.Standing.Eyes==null && l.Moves.Count==0) basePose=Basic(l,"face");
+                basePose=basePose ?? l.Standing ?? Dedicated(l,"idle") ?? Basic(l,"face");
+            }
+            if(basePose==null) {
+                foreach(string n in new[]{"perch","walk","grin","sleep","dangle","dance"}) {
+                    basePose=Basic(l,n); if(basePose!=null) break;
+                }
+                if(basePose==null) foreach(string n in l.Moves.Values) {basePose=Basic(l,n);if(basePose!=null) break;}
+            }
+            if(basePose!=null && basePose.Body && l.Used.Count>0 && l.Source!=1) {
+                l.HasLayers=true;
+                if(l.Source==0) l.Extra=null;
+            }
+            l.Base=basePose;
+            if(l.Base==null) {message="Không có PNG phù hợp.";l.Dispose();current=null;return;}
+            // Store diagnostics with the selected strip so the options panel never reports
+            // success just because an installed package had the right ID.
+            var skipped=new List<string>();
+            string stripName=l.Base.Name=="idle_legacy" && l.Legacy?"idle":l.Base.Name;
+            foreach(string entry in l.Layers) {
+                if(stripName.StartsWith("@",StringComparison.Ordinal) || !LayerFits(entry,stripName,l.Base.Image.Size))
+                    skipped.Add(WearId(entry.Substring(1))??"?");
+            }
+            l.Skipped=String.Join(", ",skipped);
+            current=l; cache.Insert(0,l); message=l.Name; Trim();
+        } catch { l.Dispose(); throw; }
+    }
+    void Trim() {
+        long bytes=0;
+        for(int i=0;i<cache.Count;i++) {
+            if(i>=3 || bytes+cache[i].Bytes>160L*1024*1024) {
+                cache[i].Dispose();cache.RemoveAt(i--);
+            } else bytes+=cache[i].Bytes;
+        }
+    }
+
+
+    static Rectangle VisibleBox(Strip s) {
+        int width=Math.Min(s.W,144),height=Math.Min(s.H,180);
+        Rectangle r=Rectangle.Empty;
+        using(var sample=new Bitmap(width,height))
+        using(var g=Graphics.FromImage(sample)) {
+            for(int i=0;i<Math.Min(5,s.Count);i++) {
+                int frame=i*(s.Count-1)/Math.Max(1,Math.Min(5,s.Count)-1);
+                g.DrawImage(s.Image,new Rectangle(0,0,width,height),new Rectangle(frame*s.W,0,s.W,s.H),GraphicsUnit.Pixel);
+            }
+            int x1=width,y1=height,x2=-1,y2=-1;
+            for(int y=0;y<height;y++) for(int x=0;x<width;x++)
+                if(sample.GetPixel(x,y).A>18) {x1=Math.Min(x,x1);x2=Math.Max(x,x2);y1=Math.Min(y,y1);y2=Math.Max(y,y2);}
+            if(x2>=x1 && y2>=y1) r=Rectangle.FromLTRB(x1*s.W/width,y1*s.H/height,
+                (int)Math.Ceiling((x2+1.0)*s.W/width),(int)Math.Ceiling((y2+1.0)*s.H/height));
+        }
+        return r;
+    }
+    static bool PngSize(Stream stream,Size size) {
+        if(stream==null) return false;
+        using(var rd=new BinaryReader(stream)) {
+            if(rd.ReadUInt64()!=0x0A1A0A0D474E5089UL || rd.ReadUInt32()!=0x0D000000 || rd.ReadUInt32()!=0x52444849) return false;
+            byte[] a=rd.ReadBytes(8);
+            return a.Length==8 && a[0]+a[1]+a[4]+a[5]==0 && a[2]*256+a[3]==size.Width && a[6]*256+a[7]==size.Height;
+        }
+    }
+    static bool LayerFits(string entry,string name,Size size) {
+        try {
+            var file=new FileInfo(Path.Combine(entry.Substring(1),name+".png"));
+            if(!Normal(file,33554432) || !PngSize(file.OpenRead(),size)) return false;
+            if(entry[0]=='=') return true;
+            // Full skins are differences relative to a stock strip, so all three sizes must agree.
+            if(name=="idle" && size.Width==3840 && size.Height==384) name="idle_legacy";
+            return PngSize(typeof(CapriDesktop.ICapriMod).Assembly.GetManifestResourceStream("Capri.Sprite."+name+".png"),size);
+        } catch {return false;}
+    }
+    static bool Covered(Look l,string name,Size size) {
+        foreach(string entry in l.Layers) {
+            string dir=entry.Substring(1);
+            if(l.Used.Contains(dir) && !LayerFits(entry,name,size)) return false;
+        }
+        return true;
+    }
+    // Recreate a saved outfit without changing the user's live desk, stack order or enabled mods.
+    // Capri's Changes() extracts just the differences of a whole skin over stock. An '=' layer
+    // is a real transparent accessory and already contains only the desired pixels.
+    Bitmap Compose(Look l,string name,Bitmap basis) {
+        using(basis) {
+            using(var dest=new Bitmap(basis.Width,basis.Height,PixelFormat.Format32bppArgb)) {
+                using(var g=Graphics.FromImage(dest)) {
+                    var rect=new Rectangle(Point.Empty,basis.Size);
+                    g.CompositingMode=CompositingMode.SourceCopy;g.DrawImage(basis,rect);
+                    g.CompositingMode=CompositingMode.SourceOver;
+                    foreach(string entry in l.Layers) {
+                        string dir=entry.Substring(1);
+                        if(!LayerFits(entry,name,basis.Size)) continue;
+                        Bitmap layer=null;
+                        try {
+                            layer=entry[0]=='='?Png(dir,name):(Bitmap)changes.Invoke(null,new object[]{dir,"Capri.Sprite."+name+".png"});
+                        } catch(TargetInvocationException) { }
+                        using(layer) {
+                            if(layer==null || layer.Size!=basis.Size) continue;
+                            g.DrawImage(layer,rect);
+                        }
+                    }
+                }
+                return (Bitmap)finished.Invoke(null,new object[]{dest});
+            }
+        }
+    }
+    Bitmap SkinImage(Look l,string name) {
+        Bitmap image=Png(l.Folder,name);
+        if(l.OnlyAccessory) {
+            if(name!="idle" && name!="idle_blink" && name!="blink") return null;
+            string resource="Capri.Sprite."+(name=="idle" && l.Legacy?"idle_legacy":name)+".png";
+            using(var data=companion.Assembly.GetManifestResourceStream(resource)) {
+                if(data==null) return null;
+                using(var stock=new Bitmap(data)) image=new Bitmap(stock);
+            }
+            if(!Array.Exists(l.Layers,delegate(string entry){return LayerFits(entry,name,image.Size);})) {image.Dispose();return null;}
+        }
+        if(image==null) return null;
+        bool foundation=name=="idle" || name=="idle_legacy";
+        // A legacy base can be supplied as idle_legacy.png, but Capri layers it using idle.png.
+        if(name=="idle_legacy" && l.Legacy) name="idle";
+        if(foundation) foreach(string entry in l.Layers) {
+            string dir=entry.Substring(1);
+            if(LayerFits(entry,name,image.Size)) l.Used.Add(dir);
+        }
+        // Never replace a complete outfit with an undressed expression or a different full-frame blink.
+        if((l.HasLayers || name.StartsWith("perch",StringComparison.Ordinal)) && !foundation &&
+           !name.EndsWith("mouth",StringComparison.Ordinal) && !Covered(l,name,image.Size)) {
+            image.Dispose();return null;
+        }
+        if(l.Replay) image=Compose(l,name,image);
+        else if(l.Dress && Regex.IsMatch(name,@"\A[a-z_]+\z")) {
+            Bitmap worn=null;
+            try {worn=host.Art(name);} catch { }
+            if(worn!=null && worn.Size==image.Size) {image.Dispose();image=worn;}
+            else {
+                if(worn!=null) worn.Dispose();
+                if(l.Layers.Length>0) image=Compose(l,name,image);
+            }
+        }
+        return l.Hold(image);
+    }
+    int Cells(string n,Bitmap b,Map spec) {
+        if(n=="face") return 1;
+        if(n=="perch_flipped" && b.Height==384 && b.Width%196==0) return b.Width/196;
+        if(b.Height==384 && b.Width==3840 && (n=="idle" || n=="idle_legacy")) return 16;
+        int count=Num(spec,"count",0);
+        if(count>0) return count;
+        if(n=="idle_legacy") return b.Width%240==0?b.Width/240:1;
+        if(n=="idle" || spec!=null && Str(spec,"name")!="" || n=="dance") return b.Height==384 && b.Width%116==0 ? b.Width/116 : 1;
+        int own=(int)Core("Mods").GetMethod("OwnFramesOf",B).Invoke(null,new object[]{n});
+        if(own>0) {
+            try {
+                Size z=(Size)companion.GetMethod("ArtSize",B).Invoke(null,new object[]{"Capri.Sprite."+n+".png"});
+                if(z.Width>=own && z.Height==b.Height && b.Width%(z.Width/own)==0) return b.Width/(z.Width/own);
+            } catch { }
+        }
+        if(b.Height==384 && b.Width%240==0) return b.Width/240;
+        return 1;
+    }
+    Strip Basic(Look l,string name) {
+        Strip s;
+        if(l.Loaded.TryGetValue(name,out s)) return s;
+        l.Loaded[name]=null;
+        Bitmap b=SkinImage(l,name);
+        if(b==null) return null;
+        Map spec; l.Specs.TryGetValue(name,out spec);
+        int count=Cells(name,b,spec);
+        if(count<1 || count>240 || b.Width%count!=0) return null;
+        bool idle=name=="idle" || name=="idle_legacy", old=b.Width/count==240 && b.Height==384;
+        int rate=idle?(old?8:24):name=="grin"?8:name=="sleep"?6:name=="perch"?30:12;
+        s=new Strip{Name=name,Image=b,Count=count,Body=name!="face",Fps=Limit(Num(spec,"fps",rate),1,60),
+            Loop=spec==null || Str(spec,"name")=="" || Flag(spec,"loop")};
+        s.Box=VisibleBox(s);
+        if(s.Box.IsEmpty) return null;
+        if(idle) {
+            foreach(string n in new[]{"idle_mouth","mouth"}) {
+                Bitmap m=SkinImage(l,n);
+                if(m!=null && m.Width==s.W*5 && m.Height==s.H) {s.Mouth=m;s.Lip=new[]{0,0};break;}
+            }
+            Bitmap eye=SkinImage(l,old?"blink":"idle_blink");
+            if(eye!=null && eye.Height==s.H && eye.Width%s.W==0 && eye.Width/s.W<=32) {
+                s.Eyes=eye;s.Blink=new[]{0,0};s.BlinkCount=eye.Width/s.W;
+                var tmp=new Strip{Image=eye,Count=s.BlinkCount};
+                Rectangle eyeBox=VisibleBox(tmp);
+                s.CompleteBlink=eyeBox.Height>s.Box.Height*.65;
+                if(eyeBox.IsEmpty) s.Eyes=null;
+                // A complete replacement frame can erase a badge, hat or an upper skin.
+                // Skip that blink if even one contributing layer has no matching frame.
+                if(s.CompleteBlink) foreach(string entry in l.Layers) {
+                    string path=entry.TrimStart('=','~');
+                    if(!l.Used.Contains(path)) continue;
+                    if(!LayerFits(entry,old?"blink":"idle_blink",eye.Size)) {s.Eyes=null;break;}
+                }
+            }
+        }
+        return l.Loaded[name]=s;
+    }
+    static bool Fits(Strip s, Bitmap b, int[] xy,int count) {
+        return b!=null && b.Width%count==0 && xy!=null && xy[0]>=0 && xy[1]>=0 && xy[0]+b.Width/count<=s.W && xy[1]+b.Height<=s.H;
+    }
+    Strip Dedicated(Look l,string state) {
+        if(l.Extra==null) return null;
+        string key="@"+state;
+        Strip s;
+        if(l.Loaded.TryGetValue(key,out s)) return s;
+        l.Loaded[key]=null;
+        var meta=Val(l.Poses,state) as Map;
+        Bitmap image=l.Hold(Png(l.Extra,state));
+        int count=Num(meta,"count",1);
+        if(image==null || count<1 || count>240 || image.Width%count!=0) return null;
+        s=new Strip{Name=key,Image=image,Count=count,Fps=Limit(Num(meta,"fps",12),1,60),Loop=!false.Equals(Val(meta,"loop"))};
+        s.Box=VisibleBox(s);
+        if(s.Box.IsEmpty) return null;
+        s.Lip=Points(meta,"lip",2);s.Blink=Points(meta,"blink",2);s.Pivot=Points(meta,"hand",4);
+        Bitmap mouth=l.Hold(Png(l.Extra,state+"-mouth") ?? (state=="idle"?Png(l.Extra,"mouth"):null));
+        Bitmap eyes=l.Hold(Png(l.Extra,state+"-eyes") ?? (state=="idle"?Png(l.Extra,"eyes"):null));
+        if(mouth!=null && mouth.Width==5*s.W && mouth.Height==s.H && s.Lip==null) s.Lip=new[]{0,0};
+        if(eyes!=null && eyes.Width==s.W && eyes.Height==s.H && s.Blink==null) s.Blink=new[]{0,0};
+        if(Fits(s,mouth,s.Lip,5)) s.Mouth=mouth;
+        if(!Flag(meta,"closed") && Fits(s,eyes,s.Blink,1)) s.Eyes=eyes;
+        if(s.Pivot!=null) s.Hand=l.Hold(Png(l.Extra,state+"-hand"));
+        if(s.Hand!=null) s.Box=Rectangle.Union(s.Box,new Rectangle(s.Pivot[0],s.Pivot[1],s.Hand.Width,s.Hand.Height));
+        return l.Loaded[key]=s;
+    }
+    Strip Seated(Look l) {
+        if(l.Folder==null || l.OnlyAccessory) return null;
+        // The left-facing set is stored facing right. Mirror each chosen cell once at draw time,
+        // without reversing the animation order. Fall back to the normal perch if it is absent.
+        foreach(string suffix in new[]{"_flipped",""}) {
+            string key="perch"+suffix;
+            if(!File.Exists(Path.Combine(l.Folder,key+".png"))) continue;
+            if(l.Layers.Length>0 && !Array.TrueForAll(l.Layers,delegate(string entry){return File.Exists(Path.Combine(entry.Substring(1),key+".png"));})) continue;
+            Strip s=Basic(l,key);
+            if(s==null || s.W!=196 || s.H!=384) continue;
+            if(!Array.TrueForAll(l.Layers,delegate(string entry){return LayerFits(entry,key,s.Image.Size);})) continue;
+            foreach(string entry in l.Layers) l.Used.Add(entry.Substring(1));
+            s.Seated=true;s.Mirror=true;s.Fps=30;
+            var talk=SkinImage(l,"perch_talk"+suffix);
+            if(talk!=null && talk.Size==s.Image.Size) s.Talk=talk;
+            var eyes=SkinImage(l,"perch_blink"+suffix);
+            if(eyes!=null && eyes.Width%s.W==0 && eyes.Height==s.H && eyes.Width/s.W<=32) {
+                s.Eyes=eyes;s.BlinkCount=eyes.Width/s.W;s.Blink=new[]{0,0};s.CompleteBlink=true;
+            }
+            return s;
+        }
+        return null;
+    }
+    Strip Standing(Look l) {
+        return (l.Legacy?Basic(l,"idle_legacy"):null) ?? Basic(l,"idle") ?? Basic(l,"idle_legacy");
+    }
+    Strip Talking(Look l) {
+        Strip voice=Pose(l,"speaking");
+        if(voice.Mouth!=null || !lips || l.Source==1) return voice;
+        if(l.Base.Mouth!=null) return l.Base;
+        if(l.Standing==null) l.Standing=Standing(l);
+        return l.Standing!=null && l.Standing.Mouth!=null ? l.Standing : voice;
+    }
+    Strip Pose(Look l,string state) {
+        if(state=="idle" || l.Base.Seated) return l.Base;
+        string key=":"+state;
+        Strip s;
+        if(l.Loaded.TryGetValue(key,out s)) return s;
+        s=l.Animation && l.Base.Body ? null : Dedicated(l,state);
+        if(s==null && (l.Base.Body || l.Source==0 && l.Base.Name=="face")) {
+            int index=Array.IndexOf(States,state);
+            if(index>=0) foreach(string term in Aliases[index].Split(' ')) {
+                foreach(var move in l.Moves) {
+                    string suffix=move.Key.Replace('-','_');
+                    if(suffix==term || suffix.EndsWith("_"+term,StringComparison.Ordinal)) {
+                        s=Basic(l,move.Value); if(s!=null) break;
+                    }
+                }
+                if(s==null) s=Basic(l,term);
+                if(s!=null) break;
+            }
+        }
+        return l.Loaded[key]=s ?? l.Base;
+    }
+    static readonly string[] Words={
+        "wave|hello|hi|bye|goodbye|xin chào|chào|tạm biệt|vẫy tay",
+        "angry|mad|furious|annoyed|giận|tức|bực|cáu",
+        "sad|cry|sorry|upset|buồn|khóc|tiếc|thất vọng|xin lỗi",
+        "shy|blush|embarrassed|ngại|đỏ mặt|xấu hổ",
+        "wow|shocked|surpris(?:e|ed)|really|ồ|ôi|bất ngờ|ngạc nhiên|thật sao",
+        "sleepy|tired|nap|good night|buồn ngủ|đi ngủ|ngủ ngon|mệt",
+        "bored|boring|chán|tẻ nhạt",
+        "happy|smile|grin|great|thanks|haha|vui|cười|tuyệt|cảm ơn|hạnh phúc",
+        "think|thinking|suy nghĩ|để mình xem"
+    };
+    static readonly string[] Meanings={"wave","angry","sad","shy","surprised","sleepy","bored","happy","thinking"};
+    static string Mood(string words) {
+        if(String.IsNullOrEmpty(words)) return "";
+        string text=words.Substring(0,Math.Min(1800,words.Length)).ToLowerInvariant();
+        if(text.Contains("buồn ngủ")) return "sleepy";
+        for(int i=0;i<Words.Length;i++) if(Regex.IsMatch(text,@"\b(?:"+Words[i]+@")\b")) return Meanings[i];
+        return "";
+    }
+    long started, until, lipAt, listenUntil, waitUntil;
+    double lean, rise, voiceEnergy, lastLoud;
+    bool spoken;
+    string phase="idle";
+    int level, captionHash;
+    string state="", suggested="", priorNative="", priorMove="";
+    Strip showing;
+    void ResetState() {
+        started=until=lipAt=0; captionHash=level=0; showing=null;
+        state=suggested=priorNative=priorMove="";
+        listenUntil=waitUntil=0;lastLoud=-1;phase="idle";lean=rise=voiceEnergy=0;spoken=false;
+    }
+    int Voice(long now,bool speaking) {
+        if(!speaking || !lips) {lipAt=0;return level=0;}
+        var speaker=Read(owner,"speaker");
+        if((bool)Read(owner,"chatting") && speaker!=null) {
+            int live=(int)shape.Invoke(speaker,null);
+            if(live>=0 || (bool)speaker.GetType().GetProperty("Busy",B).GetValue(speaker,null))
+                return level=Limit(live,0,4);
+        }
+        double t=((Stopwatch)Read(owner,"clock")).Elapsed.TotalSeconds;
+        int[] envelope=(int[])Read(owner,"mouths");
+        if(envelope!=null) {
+            int index=(int)((t-(double)Read(owner,"speechStart"))*12);
+            return level=index>=0 && index<envelope.Length?Limit(envelope[index],0,4):0;
+        }
+        if(now>=lipAt) {
+            lipAt=now+83;
+            // Text-only speech can be active while CallHerLevel reports silence.
+            // Match the host's 12 Hz / 28 letters per second clock without mutating MouthCell.
+            string line=(string)Read(owner,"speech");
+            int step=(int)((t-(double)Read(owner,"speechStart"))*12);
+            int ix=(int)(step/12.0*28);
+            if(line!=null && ix>=0 && ix<line.Length)
+                level=Limit((int)mouthFor.Invoke(null,new object[]{line[ix],step}),0,4);
+            else level=Limit((int)Math.Round((double)callLevel.Invoke(owner,new object[]{t})*4),0,4);
+        }
+        return level;
+    }
+    // Listening on HoloView means that the microphone is available, even in silence.
+    // Use Capri's own voice detector. Never open the mic or inspect audio samples.
+    string Phase(object view,long now) {
+        bool speaking=(bool)Read(view,"Speaking"), thinking=(bool)Read(view,"Thinking");
+        bool muted=(bool)Read(view,"Muted"), chat=(bool)Read(owner,"chatting");
+        bool discord=(bool)Read(view,"InCall") && !(bool)Read(view,"CanTalk");
+        bool push=!discord && (bool)Read(owner,"pushing");
+        bool ready=!muted && (push || discord || chat && ((bool)Read(view,"Listening") ||
+            (bool)Read(view,"TalkOn") || (bool)Read(view,"InCall")));
+        bool hearing=false, confirmed=false;
+        if(ready) {
+            double t=((Stopwatch)Read(owner,"clock")).Elapsed.TotalSeconds;
+            if(discord) {
+                // The native window already identifies Capri's own speech. Count others only.
+                var bridge=Read(owner,"discordCompanion");
+                var run=bridge==null?null:Read(bridge,"active");
+                var participants=run==null?null:Read(run,"Speakers") as Array;
+                hearing=confirmed=!speaking && participants!=null && participants.Length>0;
+            } else if(push) {
+                hearing=confirmed=true;
+            } else if((bool)Read(owner,"local")) {
+                if((bool)Read(owner,"noiseHold")) listenUntil=waitUntil=0;
+                else if(Read(owner,"dictation")!=null) {
+                    double age=t-(double)Read(owner,"hearingWordsAt");
+                    hearing=confirmed=(double)Read(owner,"lineBegan")>=0 && age>=0 && age<.72;
+                } else {
+                    confirmed=Read(owner,"utterance")!=null && (int)Read(owner,"quietRun")<2;
+                    hearing=confirmed || !speaking && (int)Read(owner,"loudRun")>0;
+                }
+            } else if(!speaking) {
+                // Streaming voice has no local utterance. Reject stale meter readings.
+                double at=(double)Read(owner,"hearingLoudAt");
+                hearing=t>=at && t-at<=.18 && (double)Read(owner,"callYou")>=.012;
+                if(hearing && at!=lastLoud) {
+                    confirmed=lastLoud>=0 && at>lastLoud && at-lastLoud<.32;
+                    lastLoud=at;
+                }
+            }
+        }
+        if(!ready) {listenUntil=waitUntil=0;lastLoud=-1;}
+        if(hearing) {
+            listenUntil=now+300;
+            // An isolated click can wake the pose, but cannot start a fake reply.
+            if(confirmed || waitUntil>now) waitUntil=now+2400;
+            return "listening";
+        }
+        if(speaking || thinking || !discord && (bool)Read(owner,"transcribing")) {
+            listenUntil=waitUntil=0;lastLoud=-1;
+            return speaking?"speaking":"thinking";
+        }
+        if(now<listenUntil) return "listening";
+        if(now<waitUntil) return "thinking";
+        return "idle";
+    }
+    void Draw(object view,long now) {
+        string basic=Phase(view,now);
+        bool speak=basic=="speaking", think=basic=="thinking", moving=motion && (bool)Read(view,"Motion");
+        bool engaged=think || basic=="listening";
+        string native=emotion && !engaged?StateOf(Convert.ToString(Read(view,"Expression"))):"";
+        string move=emotion?StateOf(host.Her.Animation):"";
+        int hash=0;
+        if(emotion) {
+            string caption=(string)Read(view,"Caption");
+            if(!String.IsNullOrEmpty(caption)) {
+                hash=caption.GetHashCode();
+                if(hash!=captionHash) { suggested=Mood(caption);until=now+2600; }
+            }
+            if(showing!=null && move!="" && move!="idle" && move!=priorMove) {suggested=move;until=now+2600;}
+        }
+        bool newCaption=hash!=0 && hash!=captionHash;
+        captionHash=hash;priorMove=move;
+        if(engaged || (spoken && !speak)) {suggested="";until=0;}
+        phase=basic;
+        string next=native!=""?native:emotion && now<until && suggested!=""?suggested:basic;
+        if(speak && (next=="thinking" || next=="listening" || next=="idle")) next=basic;
+        if(next!=state || native!=priorNative || showing==null || spoken!=speak ||
+            (newCaption && native=="" && suggested!="" && !speak)) {
+            Strip chosen=Pose(current,next);
+            // Never put a standing mouth on a different pose. Pick the whole compatible pose instead.
+            if(speak && chosen.Mouth==null && !chosen.Seated && lips) {
+                Strip voice=Talking(current);
+                if(voice.Mouth!=null) chosen=voice;
+            }
+            if(showing!=chosen || next!=state) started=now;
+            showing=chosen;state=next;priorNative=native;spoken=speak;
+            if(!showing.Loop && showing!=current.Base && native=="" && !think) until=now+1000L*showing.Count/showing.Fps;
+            Trim();
+        }
+        Strip strip=showing;
+        long step=moving?(long)((now-started)*strip.Fps/1000.0):0;
+        if(!strip.Loop && step>=strip.Count && strip!=current.Base) {
+            if(engaged || speak && strip.Mouth!=null) step=strip.Count-1;
+            else { strip=current.Base;step=moving?now*strip.Fps/1000L:0; }
+        }
+        int cell=(int)(step%strip.Count);
+        int lip=Voice(now,speak);
+        int blinkTime=(int)((now+1450)%3850);
+        bool talkingPose=speak && lips && strip.Talk!=null;
+        bool blink=moving && !talkingPose && strip.Eyes!=null && blinkTime<(strip.BlinkCount==1?136:Math.Min(500,1000*strip.BlinkCount/strip.Fps));
+        using(Graphics g=Graphics.FromImage(canvas)) {
+            g.Clear(Color.Transparent);
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+            Rectangle box=strip.Box;
+            int h=box.Height;
+            if(strip.Mirror) box.X=strip.W-box.Right;
+            bool portrait=strip.Body && !strip.Seated && h>=box.Width*1.55 && h>=strip.H*.55;
+            int height=current.Crop==0?(portrait?(int)(h*.49):h):Math.Max(1,h*current.Crop/100);
+            int top=Math.Min(h-height,current.Top*h/100);
+            float scale=Math.Min(canvas.Width*.95f/box.Width,canvas.Height*.97f/height)*current.Zoom/100f;
+            float x=(canvas.Width-box.Width*scale)*.5f-box.X*scale+canvas.Width*current.X/100f;
+            float y=(canvas.Height-height*scale)*.5f-(box.Y+top)*scale+canvas.Height*current.Y/100f;
+            if(!current.Tint.IsEmpty) {
+                using(var wash=new LinearGradientBrush(new Rectangle(Point.Empty,canvas.Size),Color.FromArgb(43,current.Tint),Color.FromArgb(127,current.Tint),90f))
+                    g.FillRectangle(wash,0,0,canvas.Width,canvas.Height);
+            }
+            if(speak && strip.Mouth==null && !talkingPose) {
+                int pulse=moving?(int)(42+21*Math.Sin(now/115.0)):42;
+                Color tone=current.Tint.IsEmpty?Color.Turquoise:current.Tint;
+                using(var glow=new LinearGradientBrush(new Rectangle(Point.Empty,canvas.Size),Color.FromArgb(0,tone),Color.FromArgb(pulse,tone),90f))
+                    g.FillRectangle(glow,0,0,canvas.Width,canvas.Height);
+            }
+            if(moving && accents) {
+                // Move the entire drawing around one pivot so eyes, hands and lips stay registered.
+                double sec=now*.001;
+                double amp=strip.Body && strip.Count>1 ? .6 : 1;
+                double target=speak?0:think?-3.6:basic=="listening"?2.5:0;
+                lean+=(target-lean)*.22;
+                double energy=speak?lip/4.0:0;
+                voiceEnergy+=(energy-voiceEnergy)*(energy>voiceEnergy?.6:.32);
+                double breath=Math.Sin(sec*2.45)*.011*amp;
+                double bob=speak?-.024*voiceEnergy+.006*Math.Sin(sec*10.4):
+                    think?-.014+.009*Math.Sin(sec*3.1):
+                    basic=="listening"?.012*Math.Sin(sec*5.2):0;
+                rise+=(bob-rise)*.42;
+                float pivotX=x+(box.Left+box.Width*.5f)*scale;
+                float pivotY=y+(box.Top+top+height*.73f)*scale;
+                float angle=(float)(lean+amp*.52*Math.Sin(sec*1.74)+(speak?voiceEnergy*1.35:0));
+                g.TranslateTransform(pivotX,pivotY+(float)((breath+rise)*height*scale));
+                g.RotateTransform(angle);
+                g.TranslateTransform(-pivotX,-pivotY);
+            }
+            g.TranslateTransform(x,y); g.ScaleTransform(scale,scale);
+            if(current.Crop>0) g.SetClip(new RectangleF(-10000,box.Top+top,20000,height));
+            if(strip.Mirror) {g.TranslateTransform(strip.W,0);g.ScaleTransform(-1,1);}
+            if(!blink || !strip.CompleteBlink) Blit(g,talkingPose?strip.Talk:strip.Image,strip.Count,cell,0,0);
+            if(blink) Blit(g,strip.Eyes,strip.BlinkCount,Math.Min(strip.BlinkCount-1,blinkTime*strip.Fps/1000),strip.Blink[0],strip.Blink[1]);
+            if(strip.Mouth!=null && speak && lips && (lip>0 || strip.Body)) Blit(g,strip.Mouth,5,lip,strip.Lip[0],strip.Lip[1]);
+            if(strip.Hand!=null) {
+                int[] p=strip.Pivot;
+                g.TranslateTransform(p[2],p[3]);
+                if(moving) g.RotateTransform((float)(9*Math.Sin((now-started)/135.0)));
+                Blit(g,strip.Hand,1,0,p[0]-p[2],p[1]-p[3]);
+            }
+            if(moving && accents && (engaged || speak && strip.Mouth==null && !talkingPose)) {
+                g.ResetTransform();g.ResetClip();g.SmoothingMode=SmoothingMode.AntiAlias;
+                float u=Math.Min(canvas.Width/352f,canvas.Height/220f);
+                float center=canvas.Width-33*u, line=28*u;
+                int count=speak?5:3;
+                using(var shade=new SolidBrush(Color.FromArgb(146,12,25,34)))
+                    g.FillEllipse(shade,center-23*u,line-14*u,46*u,28*u);
+                if(basic=="listening") {
+                    using(var pen=new Pen(Color.FromArgb(245,154,255,225),2.1f*u)) {
+                        pen.StartCap=pen.EndCap=LineCap.Round;
+                        float reach=(float)(1.5+1.5*Math.Sin(now*.012));
+                        for(int i=0;i<3;i++) {
+                            float r=(4+i*(4+reach*.45f))*u;
+                            g.DrawArc(pen,center-r,line-r,r*2,r*2,-38,76);
+                            g.DrawArc(pen,center-r,line-r,r*2,r*2,142,76);
+                        }
+                    }
+                } else using(var light=new SolidBrush(Color.FromArgb(235,154,255,225))) {
+                    for(int i=0;i<count;i++) {
+                        float wavePhase=(float)Math.Sin(now*(speak?.017:.0065)-i*1.14);
+                        if(speak) {
+                            float bar=(float)(4+voiceEnergy*8+(wavePhase+1)*3)*u;
+                            g.FillRectangle(light,center+(i-2)*6*u-1.5f*u,line-bar*.5f,3*u,bar);
+                        } else g.FillEllipse(light,center+(i-1)*10*u-2.5f*u,line-(2.5f+3.5f*wavePhase)*u,5*u,5*u);
+                    }
+                }
+            }
+        }
+    }
+    static void Blit(Graphics g, Bitmap image,int count,int frame,int x,int y) {
+        int w=image.Width/count;
+        g.DrawImage(image,new Rectangle(x,y,w,image.Height),new Rectangle(w*frame,0,w,image.Height),GraphicsUnit.Pixel);
+    }
+
+
+    void LoadSettings() {
+        enabled=store.Flag("sync",true); automatic=store.Flag("auto",true); pin=store.Get("pin","");
+        motion=store.Flag("motion",true); lips=store.Flag("lips",true); emotion=store.Flag("emotion",true);
+        pinnedLayers=store.Get("pinnedLayers","");
+        layers=store.Flag("layers",true); accents=store.Flag("accents",true);
+    }
+    int SourceOf(string id) {
+        // v1.0 stored false only when someone deliberately opted into body strips.
+        return Limit((int)store.Number(id+".source",store.Get(id+".portrait","")=="false"?2:0),0,3);
+    }
+    void Configure(Look l) {
+        string k=l.Id+".";
+        l.Source=SourceOf(l.Id);l.Animation=l.Source>=2;
+        l.Zoom=Limit((int)store.Number(k+"zoom",100),40,280);
+        l.X=Limit((int)store.Number(k+"x",0),-80,80); l.Y=Limit((int)store.Number(k+"y",0),-80,80);
+        l.Crop=Limit((int)store.Number(k+"crop",0),0,100);
+        l.Top=Limit((int)store.Number(k+"top",0),0,99);
+    }
+    void Update(bool reload) {
+        if(stopped) return;
+        LoadSettings();
+        if(reload) {
+            current=null; identity=null; fileAt=0;
+            foreach(var l in cache) l.Dispose();
+            cache.Clear();
+        } else foreach(var l in cache) Configure(l);
+        ResetState();ShowOutfit();Changed(null,EventArgs.Empty);
+    }
+    Control Options() {
+        var panel=new FlowLayoutPanel{Width=445,Height=750,AutoScroll=true,FlowDirection=FlowDirection.TopDown,
+            WrapContents=false,BackColor=Color.FromArgb(24,28,39),ForeColor=Color.WhiteSmoke,Padding=new Padding(10)};
+        Action<string> label=delegate(string s) {
+            panel.Controls.Add(new Label{Text=s,Width=384,Height=24,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(130,224,217)});
+        };
+        label("HOLOCALL   /   SKIN SYNC     1.2.0");
+        if(stopped) {label("Không tương thích. Đang dùng Holocall gốc.");return panel;}
+        bool filling=false;
+        Func<string,string,CheckBox> toggle=delegate(string key,string title) {
+            var b=new CheckBox{Name=key,Checked=store.Flag(key,true),Text=title,Width=380,Height=21,UseVisualStyleBackColor=false};
+            b.CheckedChanged+=delegate{ if(filling || stopped || key=="auto") return; store.Set(key,b.Checked);Update(key=="layers"); };
+            panel.Controls.Add(b);return b;
+        };
+        toggle("sync","Đồng bộ Holocall");
+        var auto=toggle("auto","Tự nhận diện skin");
+        toggle("motion","Chuyển động và chớp mắt");
+        toggle("accents","Cử động nhẹ và hiệu ứng trạng thái");
+        toggle("lips","Đồng bộ khẩu hình");
+        toggle("emotion","Biểu cảm tự động");
+        var layerBox=toggle("layers","Hiển thị phụ kiện tương thích");
+        outfitLabel=new Label{Name="stack",AutoSize=true,MaximumSize=new Size(384,0),MinimumSize=new Size(380,48),ForeColor=Color.FromArgb(163,235,221)};
+        panel.Controls.Add(outfitLabel); ShowOutfit();
+        label("CĂN ẢNH RIÊNG   /   Chọn skin và nguồn hình");
+        var list=new ComboBox{Name="skin",Width=363,DropDownStyle=ComboBoxStyle.DropDownList};
+        var ids=new List<string>();
+        object a=Read(pack,"Active");
+        string active=a!=null?Installed((string)Read(a,"Folder"),"-companion"):Installed((string)Read(companion,"SkinFolder"),"-skin");
+        if(active!=null) ids.Add(active);
+        foreach(string id in host.Skins.Installed) if(!host.Skins.IsAccessory(id) && !ids.Contains(id)) ids.Add(id);
+        if((ids.Count==0 || pin=="capri" || active==null && LiveStack().Length>0) && !ids.Contains("capri")) ids.Add("capri");
+        list.Items.AddRange(ids.ToArray()); panel.Controls.Add(list);
+        var prefer=new ComboBox{Name="source",Width=363,DropDownStyle=ComboBoxStyle.DropDownList};
+        prefer.Items.AddRange(new object[]{"Tự động · ưu tiên đủ lớp","Chân dung · ưu tiên ảnh mặt","Hoạt ảnh đứng · ưu tiên cử chỉ","Ngồi · nhìn sang trái nếu có ảnh"});
+        panel.Controls.Add(prefer);
+        var numbers=new List<NumericUpDown>();
+        Action<string,string,int,int> number=delegate(string key,string title,int min,int max) {
+            var row=new Panel{Width=377,Height=26};
+            var n=new NumericUpDown{Name=key,Minimum=min,Maximum=max,Width=84,Left=278,Increment=1};
+            row.Controls.Add(new Label{Text=title,AutoSize=true,Top=4});row.Controls.Add(n);
+            n.ValueChanged+=delegate{if(filling || stopped)return;store.Set(list.Text+"."+key,(double)n.Value);Update(false);};
+            panel.Controls.Add(row);numbers.Add(n);
+        };
+        number("x","Ngang (%)",-80,80);number("y","Dọc (%)",-80,80);
+        number("zoom","Phóng đại (%)",40,280);
+        number("crop","Chiều cao vùng cắt (0 = tự động)",0,100);
+        number("top","Bỏ phần trên (%)",0,99);
+        Action refresh=delegate {
+            filling=true;
+            prefer.SelectedIndex=SourceOf(list.Text);
+            foreach(var n in numbers) n.Value=Math.Max(n.Minimum,Math.Min(n.Maximum,(decimal)store.Number(list.Text+"."+n.Name,n.Name=="zoom"?100:0)));
+            filling=false;
+        };
+        prefer.SelectedIndexChanged+=delegate{ if(!filling && !stopped){store.Set(list.Text+".source",(double)prefer.SelectedIndex);Update(true);} };
+        string selected=ResolveOutfit(false).Id;
+        list.SelectedIndex=ids.Contains(selected)?ids.IndexOf(selected):0;
+        refresh();
+        list.SelectedIndexChanged+=delegate {
+            if(filling || stopped)return;
+            refresh();
+            if(!auto.Checked) {
+                SelectPin(list.Text);
+                Update(false);
+            }
+        };
+        auto.CheckedChanged+=delegate {
+            if(filling || stopped) return;
+            if(!auto.Checked) PinLive(list.Text);
+            store.Set("auto",auto.Checked);
+            string id=auto.Checked?(ResolveOutfit(true).Id??store.Get("pin","")):store.Get("pin","");
+            filling=true;
+            if(ids.Contains(id)) list.SelectedItem=id;
+            filling=false;refresh();Update(false);
+        };
+        label("Tắt tự nhận diện để ghim cả bộ đang mặc.");
+        label("Khi không bật skin nào, mod dùng bộ đã ghim.");
+        var buttons=new FlowLayoutPanel{Width=380,Height=39};
+        var reset=new Button{Name="reset",Width=186,Height=31,Text="Khôi phục mặc định",FlatStyle=FlatStyle.Flat};
+        reset.Click+=delegate {
+            if(stopped)return;
+            filling=true;
+            foreach(Control c in panel.Controls) if(c is CheckBox) {store.Remove(c.Name);((CheckBox)c).Checked=true;}
+            store.Remove("pin");store.Remove("pinnedLayers");store.Remove(list.Text+".portrait");store.Remove(list.Text+".source");
+            foreach(var n in numbers) store.Remove(list.Text+"."+n.Name);
+            refresh();Update(true);
+        };
+        var reload=new Button{Name="reload",Width=164,Height=31,Text="Đọc lại ảnh",FlatStyle=FlatStyle.Flat};
+        reload.Click+=delegate{Update(true);};
+        buttons.Controls.Add(reset);buttons.Controls.Add(reload);panel.Controls.Add(buttons);
+        label("Trạng thái nghe, suy nghĩ và nói vẫn tự động.");
+        return panel;
+    }
+}
