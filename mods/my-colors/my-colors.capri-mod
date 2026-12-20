@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "id": "my-colors",
+  "name": "My Colors",
+  "version": "1.0.0",
+  "description": "Colors picked on the Mods page.",
+  "colors": { "hair":"#8000FF", "accent":"#C0C0C0", "eyes":"#00FFFF", "edges":"#000000", "body":"#400080" }
+}
