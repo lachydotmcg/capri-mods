@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "commit": "0cbd9da744e86172f4e2adcc5677b2f8ae014cf2",
+  "commit": "57329ba57368497adfcdf045df10d0cbb634a32d",
   "tree": [
     {"path": "mods/MK001-dice-roller/MK001-dice-roller.capri-code", "type": "blob", "sha": "d2fc7cd88cfa7b85789e78741371f7191735bc9f", "size": 249409},
     {"path": "mods/MK001-dice-roller/README.md", "type": "blob", "sha": "aefd508a141369224a2388269f57346f63222ca9", "size": 1996},
@@ -164,8 +164,8 @@
     {"path": "mods/hello-code/README.md", "type": "blob", "sha": "3accf9c3fb5a5a2c5892ce649538fe0daf79ce2d", "size": 306},
     {"path": "mods/hello-code/hello-code.capri-code", "type": "blob", "sha": "6d271d4832b71a9fbaf10188cd3a2ac4be57e332", "size": 964},
     {"path": "mods/hello-code/preview.png", "type": "blob", "sha": "b640b7562028f8be4c602b14d41e3d9b93fbb089", "size": 142996},
-    {"path": "mods/holocall-skin-sync/README.md", "type": "blob", "sha": "4e82dff63286f236252d87d8e2efa4cc2ce177e1", "size": 2657},
-    {"path": "mods/holocall-skin-sync/holocall-skin-sync.capri-code", "type": "blob", "sha": "9c10c6d044f135e8392644937bc5972e514f5c09", "size": 75756},
+    {"path": "mods/holocall-skin-sync/README.md", "type": "blob", "sha": "103a34825dc3af2ac28862d6d6116a7be290b284", "size": 2666},
+    {"path": "mods/holocall-skin-sync/holocall-skin-sync.capri-code", "type": "blob", "sha": "9494973c22edb47ea40a844e7e66a0e63e24b0bc", "size": 75848},
     {"path": "mods/holocall-skin-sync/preview.png", "type": "blob", "sha": "f80f343894ba4842976303effc8580f4abfab112", "size": 1639017},
     {"path": "mods/holocall/README.md", "type": "blob", "sha": "6cec62ec8742612b8ab0f57f6af884d2af14b3cd", "size": 1849},
     {"path": "mods/holocall/holocall.capri-code", "type": "blob", "sha": "ffcd27c3bca4cd809a731fc07bd7a265af732c61", "size": 65195},
