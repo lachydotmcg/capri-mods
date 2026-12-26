@@ -1,9 +1,9 @@
 // capri-mod: 1
 // id: holocall-skin-sync
 // name: Holocall Skin Sync
-// version: 2.1.0
+// version: 2.1.1
 // author: ducmanhletruong
-// description: Syncs your desktop skin and layered accessories with Holocall on Capri for Windows 1.0.3.
+// description: Syncs your desktop skin and layered accessories with Holocall on Capri for Windows 1.0.3 and 1.0.4.
 // permissions: skins
 // Readable source. Integrates with Capri Desktop by Lachy. No bundled artwork.
 using System;
@@ -40,8 +40,9 @@ public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
 
     void Check() {
         companion = Core("Companion"); window = Core("HoloWindow"); art = Core("HoloArt"); pack = Core("CompanionPack");
+        string v = companion.Assembly.GetName().Version.ToString();
         if (owner.GetType() != companion || companion.Assembly.GetName().Name != "CapriCore" ||
-            companion.Assembly.GetName().Version.ToString() != "1.0.3.0") throw new NotSupportedException();
+            (v != "1.0.3.0" && v != "1.0.4.0")) throw new NotSupportedException();
         changes=companion.GetMethod("Changes",B,null,new[]{typeof(string),typeof(string)},null);
         finished=companion.GetMethod("Finished",B,null,new[]{typeof(Bitmap)},null);
         if(changes==null || finished==null || changes.ReturnType!=typeof(Bitmap) || finished.ReturnType!=typeof(Bitmap)) throw new MissingMethodException();
@@ -94,7 +95,7 @@ public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
     Bitmap canvas;
     int framesDrawn;
     public void Start(CapriDesktop.ICapriHost api) {
-        if (api.CapriVersion != "1.0.3") { api.Log("Holocall Skin Sync needs Windows 1.0.3. Inactive."); return; }
+        if (api.CapriVersion != "1.0.3" && api.CapriVersion != "1.0.4") { api.Log("Holocall Skin Sync needs Windows 1.0.3 or 1.0.4. Inactive."); return; }
         host = api;
         try {
             owner = host.Ui.Window;
@@ -1156,7 +1157,7 @@ public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
         Action<string> label=delegate(string s) {
             panel.Controls.Add(new Label{Text=s,Width=384,Height=24,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(130,224,217)});
         };
-        label("HOLOCALL   /   SKIN SYNC     2.1.0");
+        label("HOLOCALL   /   SKIN SYNC     2.1.1");
         if(stopped) {label(Tr("Unsupported version. Using original Holocall."));return panel;}
         bool filling=false;
         label("Language");

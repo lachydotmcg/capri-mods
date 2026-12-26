@@ -4,8 +4,8 @@ Bring your desktop skin and layered accessories into Capri’s built-in Holocall
 
 - Kind: code mod
 - Made by: ducmanhletruong
-- Version: 2.1.0
-- Requires: [Capri Desktop](https://github.com/lachydotmcg/capri-desktop) 1.0.3 for Windows
+- Version: 2.1.1
+- Requires: [Capri Desktop](https://github.com/lachydotmcg/capri-desktop) 1.0.3 or 1.0.4 for Windows
 
 ![Holocall Skin Sync cover showing a galaxy hairstyle, halo and wave-pattern outfit](preview.png)
 
