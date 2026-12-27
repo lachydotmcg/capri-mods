@@ -1,7 +1,7 @@
 // capri-mod: 1
 // id: capri-pad
 // name: Capri // Pad
-// version: 1.0.2
+// version: 1.0.3
 // author: CyberPhantxm
 // description: An interactive audio-reactive perch pad with custom visualizer bars, live microphone tracking, and dynamic scaling.
 // permissions: settings, music, voice
@@ -68,7 +68,7 @@ public class CapriPerchPadMod : ICapriMod
     private IntPtr hWaveIn = IntPtr.Zero;
     private readonly IntPtr[] headerPtrs = new IntPtr[MIC_BUFFERS];
     private readonly IntPtr[] bufferPtrs = new IntPtr[MIC_BUFFERS];
-    private float realMic = 0f;
+    private volatile float realMic = 0f;
     private int micStallTicks = 0;
 
     private void InitMic()
@@ -275,6 +275,12 @@ public class CapriPerchPadMod : ICapriMod
     private PropertyInfo hologramStateProp;
     private object talkPill;
     private PropertyInfo talkPillMutedProp;
+    private object earsObj;
+    private PropertyInfo earsMutedProp;
+    private FieldInfo earsMutedField;
+    private EventInfo earsLevelEvent;
+    private Action<double> earsLevelHandler;
+    private bool earsLevelHooked = false;
     private FieldInfo seatField;
     private FieldInfo onPanelField;
     private Action<IntPtr, Bitmap, Point> drawLayered;
@@ -308,7 +314,7 @@ public class CapriPerchPadMod : ICapriMod
         capri = host;
         ResolveCompanionWindow();
         TryInjectMenu();
-        InitMic();
+        HookEarsLevel();
 
         autoPerch = capri.Store.Flag("auto_perch", true);
         
@@ -340,7 +346,7 @@ public class CapriPerchPadMod : ICapriMod
     public void Stop()
     {
         if (uiTimer != null) uiTimer.Cancel();
-        CloseMic();
+        UnhookEarsLevel();
         RestoreHologram();
         if (mirror != null)
         {
@@ -459,6 +465,17 @@ public class CapriPerchPadMod : ICapriMod
                         talkPill = pf.GetValue(capriOwner);
                         if (talkPill != null) talkPillMutedProp = talkPill.GetType().GetProperty("Muted", AnyFlags);
                     }
+                    FieldInfo ef = ownerType.GetField("ears", AnyFlags);
+                    if (ef != null)
+                    {
+                        earsObj = ef.GetValue(capriOwner);
+                        if (earsObj != null)
+                        {
+                            earsMutedProp = earsObj.GetType().GetProperty("Muted", AnyFlags);
+                            earsMutedField = earsObj.GetType().GetField("muted", AnyFlags);
+                            earsLevelEvent = earsObj.GetType().GetEvent("Level", AnyFlags);
+                        }
+                    }
                     Type native = ownerType.Assembly.GetType("CapriDesktop.Native", false);
                     MethodInfo render = native == null ? null : native.GetMethod("DrawLayered",
                         BindingFlags.Static | BindingFlags.NonPublic, null,
@@ -488,6 +505,21 @@ public class CapriPerchPadMod : ICapriMod
                     {
                         talkPill = pf.GetValue(companionWindow);
                         if (talkPill != null) talkPillMutedProp = talkPill.GetType().GetProperty("Muted", AnyFlags);
+                    }
+                }
+
+                if (earsObj == null)
+                {
+                    FieldInfo ef = winType.GetField("ears", AnyFlags);
+                    if (ef != null)
+                    {
+                        earsObj = ef.GetValue(companionWindow);
+                        if (earsObj != null)
+                        {
+                            earsMutedProp = earsObj.GetType().GetProperty("Muted", AnyFlags);
+                            earsMutedField = earsObj.GetType().GetField("muted", AnyFlags);
+                            earsLevelEvent = earsObj.GetType().GetEvent("Level", AnyFlags);
+                        }
                     }
                 }
 
@@ -531,10 +563,53 @@ public class CapriPerchPadMod : ICapriMod
         catch { }
     }
 
+    private void OnEarsLevel(double rms)
+    {
+        float energy = (float)Math.Min(1.0, rms * 35.0);
+        if (energy > realMic) realMic = energy;
+    }
+
+    private void HookEarsLevel()
+    {
+        if (earsLevelHooked || earsObj == null || earsLevelEvent == null) return;
+        try
+        {
+            MethodInfo addMethod = earsLevelEvent.GetAddMethod(true);
+            if (addMethod != null)
+            {
+                earsLevelHandler = new Action<double>(OnEarsLevel);
+                addMethod.Invoke(earsObj, new object[] { earsLevelHandler });
+                earsLevelHooked = true;
+            }
+        }
+        catch { }
+    }
+
+    private void UnhookEarsLevel()
+    {
+        if (!earsLevelHooked || earsObj == null || earsLevelEvent == null || earsLevelHandler == null) return;
+        try
+        {
+            MethodInfo removeMethod = earsLevelEvent.GetRemoveMethod(true);
+            if (removeMethod != null)
+            {
+                removeMethod.Invoke(earsObj, new object[] { earsLevelHandler });
+            }
+        }
+        catch { }
+        earsLevelHooked = false;
+        earsLevelHandler = null;
+    }
+
     private bool IsMicMuted()
     {
         try
         {
+            if (earsObj != null)
+            {
+                if (earsMutedProp != null) return (bool)earsMutedProp.GetValue(earsObj, null);
+                if (earsMutedField != null) return (bool)earsMutedField.GetValue(earsObj);
+            }
             if (talkPill != null && talkPillMutedProp != null)
             {
                 return (bool)talkPillMutedProp.GetValue(talkPill, null);
@@ -1011,7 +1086,6 @@ public class CapriPerchPadMod : ICapriMod
     {
         tickCount++;
         realMic *= 0.8f;
-        PollMicBuffer();
         if (IsMicMuted()) realMic = 0f;
 
         Rectangle hb = capri.Her.Bounds;

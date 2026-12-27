@@ -1,5 +1,7 @@
 # Capri // Pad
 
+![Capri // Pad](preview.png)
+
 Tired of your Capri sitting on thin air? Now she has a proper place to perch! Bring your desktop companion to life with a dynamic audio-reactive pad.
 
 - Kind: code mod
@@ -9,11 +11,14 @@ Tired of your Capri sitting on thin air? Now she has a proper place to perch! Br
 | Feature | Visual Behavior |
 |---|---|
 | PC Audio | Warm RGB palette that reacts smoothly to your system's audio output. |
-| User Voice | Prioritizes your microphone in real-time with a custom 'thinking' purple accent. |
+| User Voice | Prioritizes your microphone in real-time with a custom 'thinking' purple accent, hooked directly into Capri's native audio stream and mute state. |
 | Hologram Mode | Fully translucent integration when Capri's hologram glass is enabled. |
 | Sleeping | The pad displays a terminal status text. |
+| Hide Capri | Triggers a quick glitch effect and disappears alongside Capri when hidden. |
 | Close Button | Functional, clickable "X" button to dismiss the pad instantly. |
 
-**How to use:** Make sure **Auto Perch** is turned ON (checked) in her right-click menu, then spawn the pad easily via manual drag-and-drop. 
+**How to use:** Make sure **Auto Perch Pad** is turned ON (checked) in her right-click `Move` menu, then spawn the pad easily via manual drag-and-drop.
 
-- The mod features custom WinMM double-buffered microphone tracking for a smooth, crash-free experience!
+- Compatibility: Capri `1.0.4+`
+
+Found a bug or have a suggestion? Reach out on Discord: `cphantxm.exe`
