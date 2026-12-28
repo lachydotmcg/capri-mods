@@ -21,6 +21,7 @@ Tired of messy speech cutoffs and sticky chat bubbles? Take full control over Ca
 
 | Update | Details |
 |---|---|
+| Native Chimes Fix | Updated `Chimes.Set` and `Chimes.On` reflection to support static properties in newer Capri Desktop builds while keeping backward compatibility with older versions. |
 | Capri 1.0.0+ Support | Updated `TalkPill.Plate` rendering and `WaitAfterName` / `CloseAfterName` voice follow-up flow for full compatibility with Capri Desktop 1.0.0+. |
 | Legacy Mainframe Scope | Restricted the Chat Bubble HUD button to **Legacy Mainframe** so it no longer interferes with the New Mainframe toolbar. |
 | New Mainframe Compatibility (Coming Soon) | An updated version with full **New Mainframe** support is on the way. |
@@ -28,3 +29,5 @@ Tired of messy speech cutoffs and sticky chat bubbles? Take full control over Ca
 **How to use:** Hover over Capri to bring up her action pill and click the chat bubble icon on the left to toggle her speech bubble on or off (Legacy Mainframe). When talking to her via voice, speak naturally — pause for 2.5 seconds when you're finished so she sends your full thought at once, or hit `Esc` to cancel and try again.
 
 - Compatibility: Better Toolbar // Capri, Hologram Speech Glass (by: Dominik20074)
+
+Found a bug or have a suggestion? Reach out on Discord: `cphantxm.exe`

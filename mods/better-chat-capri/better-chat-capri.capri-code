@@ -1,7 +1,7 @@
 // capri-mod: 1
 // id: better-chat-capri
 // name: Better Chat // Capri
-// version: 1.0.2
+// version: 1.0.3
 // author: CyberPhantxm
 // description: Hide chat bubble toggle (Mute Button & Hologram Speech Glass compatible, auto-shows for Security prompts), Esc to cancel thinking, 2.5s speech debounce with noise filter, and custom native chimes.
 // permissions: chat, voice
@@ -70,6 +70,7 @@ public class VoiceFlow : ICapriMod
     Stopwatch clock;
     MethodInfo talkScale, present, plate, chimePlay, closeNameChat, waitAfterName;
     FieldInfo chimeSet, chimeOn;
+    PropertyInfo chimeSetProp, chimeOnProp;
     Type chimeEnum;
     Color cyan, red, ink, dim;
     System.Windows.Forms.Timer timer;
@@ -170,6 +171,8 @@ public class VoiceFlow : ICapriMod
                 chimePlay = chimesType.GetMethod("Play", Any);
                 chimeSet = chimesType.GetField("Set", Any);
                 chimeOn = chimesType.GetField("On", Any);
+                chimeSetProp = chimesType.GetProperty("Set", Any);
+                chimeOnProp = chimesType.GetProperty("On", Any);
                 SuppressNativeChimes();
             }
 
@@ -253,26 +256,31 @@ public class VoiceFlow : ICapriMod
 
     double Now() { return clock != null ? clock.Elapsed.TotalSeconds : Environment.TickCount / 1000.0; }
 
+    bool GetChimeOn() { return chimeOnProp != null ? (bool)chimeOnProp.GetValue(null, null) : (bool)chimeOn.GetValue(null); }
+    void SetChimeOn(bool v) { if (chimeOnProp != null) chimeOnProp.SetValue(null, v, null); else chimeOn.SetValue(null, v); }
+    int GetChimeSet() { return chimeSetProp != null ? (int)chimeSetProp.GetValue(null, null) : (int)chimeSet.GetValue(null); }
+    void SetChimeSet(int v) { if (chimeSetProp != null) chimeSetProp.SetValue(null, v, null); else chimeSet.SetValue(null, v); }
+
     void SuppressNativeChimes()
     {
-        if (chimeOn == null) return;
+        if (chimeOn == null && chimeOnProp == null) return;
         try
         {
-            bool current = (bool)chimeOn.GetValue(null);
+            bool current = GetChimeOn();
             if (!chimesSuppressed)
             {
                 savedChimesOn = current;
                 chimesSuppressed = true;
             }
-            if (current) chimeOn.SetValue(null, false);
+            if (current) SetChimeOn(false);
         }
         catch (Exception) { }
     }
 
     void RestoreNativeChimes()
     {
-        if (!chimesSuppressed || chimeOn == null) return;
-        try { chimeOn.SetValue(null, savedChimesOn); }
+        if (!chimesSuppressed || (chimeOn == null && chimeOnProp == null)) return;
+        try { SetChimeOn(savedChimesOn); }
         catch (Exception) { }
         chimesSuppressed = false;
     }
@@ -577,22 +585,22 @@ public class VoiceFlow : ICapriMod
 
     void PlayChime(int setIndex, int kindIndex)
     {
-        if (chimePlay == null || chimeSet == null || chimeEnum == null) return;
+        if (chimePlay == null || (chimeSet == null && chimeSetProp == null) || chimeEnum == null) return;
         try
         {
-            int prevSet = (int)chimeSet.GetValue(null);
-            bool prevOn = chimeOn != null ? (bool)chimeOn.GetValue(null) : true;
+            int prevSet = GetChimeSet();
+            bool prevOn = (chimeOn != null || chimeOnProp != null) ? GetChimeOn() : true;
             try
             {
-                if (chimeOn != null) chimeOn.SetValue(null, true);
-                if (setIndex >= 0) chimeSet.SetValue(null, setIndex);
+                if (chimeOn != null || chimeOnProp != null) SetChimeOn(true);
+                if (setIndex >= 0) SetChimeSet(setIndex);
                 object kind = Enum.ToObject(chimeEnum, kindIndex);
                 chimePlay.Invoke(null, new object[] { kind, true });
             }
             finally
             {
-                chimeSet.SetValue(null, prevSet);
-                if (chimeOn != null) chimeOn.SetValue(null, prevOn);
+                SetChimeSet(prevSet);
+                if (chimeOn != null || chimeOnProp != null) SetChimeOn(prevOn);
             }
         }
         catch (Exception error)
