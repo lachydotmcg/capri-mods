@@ -1,9 +1,9 @@
 // capri-mod: 1
 // id: holocall-skin-sync
 // name: Holocall Skin Sync
-// version: 2.1.1
+// version: 2.2.0
 // author: ducmanhletruong
-// description: Syncs your desktop skin and layered accessories with Holocall on Capri for Windows 1.0.3 and 1.0.4.
+// description: Syncs your desktop skin and layered accessories with Holocall on Capri for Windows 1.0.3+, checking compatibility on startup.
 // permissions: skins
 // Readable source. Integrates with Capri Desktop by Lachy. No bundled artwork.
 using System;
@@ -28,32 +28,45 @@ public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
         return t.GetField(key, B).GetValue(source);
     }
     static void Write(object target, string key, object value) { target.GetType().GetField(key,B).SetValue(target,value); }
-    static void Field(Type t, string name, Type type) {
+    static void Field(Type t, string name, Type type, bool shared = false) {
         FieldInfo f = t.GetField(name,B);
-        if (f == null || f.FieldType != type) throw new MissingFieldException(name);
+        if (f == null || f.FieldType != type || f.IsStatic != shared) throw new MissingFieldException(name);
+    }
+    static MethodInfo Method(Type t, string name, Type result, bool shared, params Type[] args) {
+        MethodInfo m = t.GetMethod(name,B,null,args,null);
+        if (m == null || m.IsStatic != shared || m.ReturnType != result || m.ContainsGenericParameters)
+            throw new MissingMethodException(t.Name, name);
+        return m;
+    }
+    static bool Supports(string version, Version core) {
+        return core >= new Version(1,0,3,0) && core.Revision == 0 && version == core.ToString(3);
     }
     Type companion, window, art, pack;
-    MethodInfo render, keepWorn, faceSize, parse, shape, callLevel, mouthFor, changes, finished;
+    MethodInfo render, keepWorn, faceSize, parse, shape, callLevel, mouthFor, changes, finished, ownFrames, artSize;
     ConstructorInfo makeStill;
     PropertyInfo full;
     object[] poses;
 
-    void Check() {
+    void Check(string version) {
         companion = Core("Companion"); window = Core("HoloWindow"); art = Core("HoloArt"); pack = Core("CompanionPack");
-        string v = companion.Assembly.GetName().Version.ToString();
-        if (owner.GetType() != companion || companion.Assembly.GetName().Name != "CapriCore" ||
-            (v != "1.0.3.0" && v != "1.0.4.0")) throw new NotSupportedException();
-        changes=companion.GetMethod("Changes",B,null,new[]{typeof(string),typeof(string)},null);
-        finished=companion.GetMethod("Finished",B,null,new[]{typeof(Bitmap)},null);
-        if(changes==null || finished==null || changes.ReturnType!=typeof(Bitmap) || finished.ReturnType!=typeof(Bitmap)) throw new MissingMethodException();
-        Field(Core("ArtColors"),"table",typeof(int[]));
+        AssemblyName core = companion.Assembly.GetName();
+        if (owner.GetType() != companion || core.Name != "CapriCore" || !Supports(version, core.Version))
+            throw new NotSupportedException();
+        changes = Method(companion,"Changes",typeof(Bitmap),true,typeof(string),typeof(string));
+        finished = Method(companion,"Finished",typeof(Bitmap),true,typeof(Bitmap));
+        ownFrames = Method(Core("Mods"),"OwnFramesOf",typeof(int),true,typeof(string));
+        artSize = Method(companion,"ArtSize",typeof(Size),true,typeof(string));
+        Field(companion,"discordCompanion",Core("DiscordCompanion"));
+        Field(Core("DiscordCompanion"),"active",Core("DiscordCompanion+Run"));
+        Field(Core("DiscordCompanion+Run"),"Speakers",typeof(string[]));
+        Field(Core("ArtColors"),"table",typeof(int[]),true);
         Type view = Core("HoloView"), scene = Core("HoloScene"), pose = Core("HoloPose");
-        Field(companion,"holoWindow",window); Field(companion,"SkinFolder",typeof(string));
-        Field(companion,"SkinAccessories",typeof(string[])); Field(companion,"LegacyArt",typeof(bool));
+        Field(companion,"holoWindow",window); Field(companion,"SkinFolder",typeof(string),true);
+        Field(companion,"SkinAccessories",typeof(string[]),true); Field(companion,"LegacyArt",typeof(bool),true);
         Field(companion,"clock",typeof(Stopwatch)); Field(companion,"speaker",Core("Speaker"));
         Field(companion,"speech",typeof(string));
         Field(companion,"mouths",typeof(int[])); Field(companion,"speechStart",typeof(double));
-        Field(companion,"chatting",typeof(bool)); Field(pack,"Active",Core("CompanionInfo"));
+        Field(companion,"chatting",typeof(bool)); Field(pack,"Active",Core("CompanionInfo"),true);
         Field(Core("CompanionInfo"),"Folder",typeof(string));
         Field(window,"read",typeof(Func<>).MakeGenericType(view));
         Field(window,"art",art); Field(window,"scale",typeof(float)); Field(window,"scene",scene);
@@ -68,16 +81,17 @@ public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
         Field(companion,"utterance",typeof(List<short[]>));
         Field(view,"Caption",typeof(string));
         makeStill = art.GetConstructor(B,null,new[]{typeof(Bitmap)},null);
-        render = window.GetMethod("Render",B,null,Type.EmptyTypes,null);
-        keepWorn = window.GetMethod("KeepWorn",B,null,Type.EmptyTypes,null);
+        render = Method(window,"Render",typeof(void),false);
+        keepWorn = Method(window,"KeepWorn",typeof(bool),false);
         full = window.GetProperty("FullSize",B);
-        faceSize = Core("HoloInk").GetMethod("FaceSize",B,null,new[]{typeof(float)},null);
-        parse = Core("PluginJson").GetMethod("Parse",B,null,new[]{typeof(string),typeof(bool)},null);
-        shape = Core("Speaker").GetMethod("Shape",B,null,Type.EmptyTypes,null);
-        mouthFor = companion.GetMethod("MouthFor",B,null,new[]{typeof(char),typeof(int)},null);
-        callLevel = companion.GetMethod("CallHerLevel",B,null,new[]{typeof(double)},null);
-        if (Core("Speaker").GetProperty("Busy",B)==null || makeStill == null || render == null || keepWorn == null || full == null || full.PropertyType != typeof(bool)
-            || faceSize == null || faceSize.ReturnType != typeof(Size) || parse == null || shape == null || callLevel == null || mouthFor==null || mouthFor.ReturnType!=typeof(int))
+        faceSize = Method(Core("HoloInk"),"FaceSize",typeof(Size),true,typeof(float));
+        parse = Method(Core("PluginJson"),"Parse",typeof(object),true,typeof(string),typeof(bool));
+        shape = Method(Core("Speaker"),"Shape",typeof(int),false);
+        mouthFor = Method(companion,"MouthFor",typeof(int),true,typeof(char),typeof(int));
+        callLevel = Method(companion,"CallHerLevel",typeof(double),false,typeof(double));
+        Method(Core("Speaker"),"get_Busy",typeof(bool),false);
+        if (makeStill == null || !typeof(IDisposable).IsAssignableFrom(art) || !typeof(Form).IsAssignableFrom(window)
+            || full == null || !full.CanRead || full.PropertyType != typeof(bool) || full.GetGetMethod(true).IsStatic)
             throw new MissingMethodException();
         var all = new List<object>(); foreach(object p in Enum.GetValues(pose)) all.Add(p); poses = all.ToArray();
     }
@@ -95,11 +109,10 @@ public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
     Bitmap canvas;
     int framesDrawn;
     public void Start(CapriDesktop.ICapriHost api) {
-        if (api.CapriVersion != "1.0.3" && api.CapriVersion != "1.0.4") { api.Log("Holocall Skin Sync needs Windows 1.0.3 or 1.0.4. Inactive."); return; }
         host = api;
         try {
             owner = host.Ui.Window;
-            Check();
+            Check(host.CapriVersion);
             home = Path.GetFullPath(host.Folder);
             mods = Path.GetDirectoryName(home);
             store = host.Store;
@@ -698,10 +711,10 @@ public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
         if(count>0) return count;
         if(n=="idle_legacy") return b.Width%240==0?b.Width/240:1;
         if(n=="idle" || spec!=null && Str(spec,"name")!="" || n=="dance") return b.Height==384 && b.Width%116==0 ? b.Width/116 : 1;
-        int own=(int)Core("Mods").GetMethod("OwnFramesOf",B).Invoke(null,new object[]{n});
+        int own=(int)ownFrames.Invoke(null,new object[]{n});
         if(own>0) {
             try {
-                Size z=(Size)companion.GetMethod("ArtSize",B).Invoke(null,new object[]{"Capri.Sprite."+n+".png"});
+                Size z=(Size)artSize.Invoke(null,new object[]{"Capri.Sprite."+n+".png"});
                 if(z.Width>=own && z.Height==b.Height && b.Width%(z.Width/own)==0) return b.Width/(z.Width/own);
             } catch { }
         }
@@ -1157,7 +1170,7 @@ public sealed class HolocallSkinSync : CapriDesktop.ICapriMod
         Action<string> label=delegate(string s) {
             panel.Controls.Add(new Label{Text=s,Width=384,Height=24,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(130,224,217)});
         };
-        label("HOLOCALL   /   SKIN SYNC     2.1.1");
+        label("HOLOCALL   /   SKIN SYNC     2.2.0");
         if(stopped) {label(Tr("Unsupported version. Using original Holocall."));return panel;}
         bool filling=false;
         label("Language");

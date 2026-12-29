@@ -4,8 +4,8 @@ Bring your desktop skin and layered accessories into Capri’s built-in Holocall
 
 - Kind: code mod
 - Made by: ducmanhletruong
-- Version: 2.1.1
-- Requires: [Capri Desktop](https://github.com/lachydotmcg/capri-desktop) 1.0.3 or 1.0.4 for Windows
+- Version: 2.2.0
+- Requires: [Capri Desktop](https://github.com/lachydotmcg/capri-desktop) for Windows 1.0.3 or later (tested through 1.0.5)
 
 ![Holocall Skin Sync cover showing a galaxy hairstyle, halo and wave-pattern outfit](preview.png)
 
@@ -27,10 +27,14 @@ Open **Mods → Holocall Skin Sync → Options**. Use **Language** to switch bet
 
 If no skin is active, the mod uses your saved outfit, if available, or the original Holocall artwork. Disabling the mod restores the original window artwork.
 
+## After a Capri update
+
+Leave the mod enabled. When Capri starts, Skin Sync checks the installed CapriCore version and the Holocall interfaces it uses. Compatible updates work automatically without reimporting the mod. If a required check fails, Skin Sync logs the failure and leaves the original portrait in place. A breaking change may require importing a newer mod from this page.
+
 ## Compatibility and privacy
 
 Layers need matching sprite dimensions for each pose. When a gesture would drop an accessory, the mod can keep the current pose instead. The cover is an illustration. Skins are installed separately.
 
-The mod declares the `skins` permission. It uses reflection to read Capri’s call state, speech timing and captions and to replace the portrait in memory. It checks the host version and stays inactive on other versions. It does not open the microphone, save conversations or make network requests.
+The mod declares the `skins` permission. It uses reflection to read Capri’s call state, speech timing and captions and to replace the portrait in memory. It does not open the microphone, save conversations or make network requests.
 
 Capri Desktop is by [Lachy](https://github.com/lachydotmcg). The illustrated outfit draws on [Kyoto Rain](../kyoto-rain) by Avery and [Galaxy Hair: Nebula](../galaxy-hair-nebula), [Cat Ears](../cat-ears) and [Halo](../halo) by Issei.
